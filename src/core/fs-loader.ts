@@ -1,4 +1,4 @@
-import { compareNatural, isImageFile } from './image-utils';
+import { compareNatural, getMediaKind } from './image-utils';
 import type { LoadedLibrary, MediaCollection, MediaItem } from './types';
 
 interface FileSystemPermissionDescriptor {
@@ -25,7 +25,6 @@ export async function pickDirectoryHandle(): Promise<DirectoryHandleLike | null>
   try {
     return await win.showDirectoryPicker({ id: 'local-gallery-root', mode: 'read' });
   } catch (err) {
-    // User cancelled picker
     if (err instanceof DOMException && err.name === 'AbortError') return null;
     throw err;
   }
@@ -38,33 +37,36 @@ export async function ensureReadPermission(handle: DirectoryHandleLike): Promise
   return (await handle.requestPermission({ mode: 'read' })) === 'granted';
 }
 
-async function collectImagesRecursive(
+async function collectMediaRecursive(
   dir: FileSystemDirectoryHandle,
   prefix: string,
   out: MediaItem[],
 ): Promise<void> {
   for await (const entry of dir.values()) {
     const relPath = prefix ? `${prefix}/${entry.name}` : entry.name;
-    if (entry.kind === 'file' && isImageFile(entry.name)) {
+    if (entry.kind === 'file') {
+      const kind = getMediaKind(entry.name);
+      if (!kind) continue;
       out.push({
         path: relPath,
         name: entry.name,
+        kind,
         getFile: () => entry.getFile(),
       });
     } else if (entry.kind === 'directory') {
-      await collectImagesRecursive(entry, relPath, out);
+      await collectMediaRecursive(entry, relPath, out);
     }
   }
 }
 
 export async function scanDirectoryHandle(root: FileSystemDirectoryHandle): Promise<LoadedLibrary> {
   const collections: MediaCollection[] = [];
-  const rootImages: MediaItem[] = [];
+  const rootMedia: MediaItem[] = [];
 
   for await (const entry of root.values()) {
     if (entry.kind === 'directory') {
       const items: MediaItem[] = [];
-      await collectImagesRecursive(entry, '', items);
+      await collectMediaRecursive(entry, '', items);
       if (items.length > 0) {
         items.sort((a, b) => compareNatural(a.path, b.path));
         collections.push({
@@ -73,21 +75,24 @@ export async function scanDirectoryHandle(root: FileSystemDirectoryHandle): Prom
           items,
         });
       }
-    } else if (entry.kind === 'file' && isImageFile(entry.name)) {
-      rootImages.push({
+    } else if (entry.kind === 'file') {
+      const kind = getMediaKind(entry.name);
+      if (!kind) continue;
+      rootMedia.push({
         path: entry.name,
         name: entry.name,
+        kind,
         getFile: () => entry.getFile(),
       });
     }
   }
 
-  if (rootImages.length > 0) {
-    rootImages.sort((a, b) => compareNatural(a.path, b.path));
+  if (rootMedia.length > 0) {
+    rootMedia.sort((a, b) => compareNatural(a.path, b.path));
     collections.push({
       id: `${root.name}::__root__`,
       name: root.name,
-      items: rootImages,
+      items: rootMedia,
     });
   }
 
@@ -106,7 +111,7 @@ export function pickDirectoryFallback(): Promise<LoadedLibrary | null> {
     input.setAttribute('webkitdirectory', '');
 
     input.addEventListener('change', () => {
-      const files = Array.from(input.files ?? []).filter((f) => isImageFile(f.name));
+      const files = Array.from(input.files ?? []);
       if (files.length === 0) {
         resolve(null);
         return;
@@ -117,8 +122,10 @@ export function pickDirectoryFallback(): Promise<LoadedLibrary | null> {
       const grouped = new Map<string, MediaItem[]>();
 
       for (const file of files) {
+        const kind = getMediaKind(file.name);
+        if (!kind) continue;
+
         const parts = file.webkitRelativePath.split('/');
-        // parts = [Root, Subfolder, ...rest, filename] OR [Root, filename]
         const collectionName = parts.length >= 3 ? parts[1] : rootName;
         const relPath = parts.length >= 3 ? parts.slice(2).join('/') : file.name;
 
@@ -126,6 +133,7 @@ export function pickDirectoryFallback(): Promise<LoadedLibrary | null> {
         list.push({
           path: relPath,
           name: file.name,
+          kind,
           getFile: async () => file,
         });
         grouped.set(collectionName, list);
@@ -142,7 +150,7 @@ export function pickDirectoryFallback(): Promise<LoadedLibrary | null> {
       }
 
       collections.sort((a, b) => compareNatural(a.name, b.name));
-      resolve({ rootName, collections });
+      resolve(collections.length > 0 ? { rootName, collections } : null);
     });
 
     input.addEventListener('cancel', () => resolve(null));

@@ -1,12 +1,14 @@
-import type { GallerySection, SectionId } from '../core/types';
-import { comicsSection } from './comics/comics-sections';
+import type { GallerySection, SectionType } from '../core/types';
+import { comicsSection } from './comics/comics-section';
+import { photosSection } from './photos/photos-section';
 
-export const SECTIONS: GallerySection[] = [
+export const SECTION_TYPES: GallerySection[] = [
   comicsSection,
-  // Future sections plug right in here:
-  // photosSection,
+  photosSection,
+  // Future types plug straight in here:
+  // musicSection,
 ];
 
-export function getSection(id: SectionId): GallerySection {
-  return SECTIONS.find((s) => s.id === id) ?? comicsSection;
+export function getSectionHandler(type: SectionType): GallerySection {
+  return SECTION_TYPES.find((s) => s.type === type) ?? comicsSection;
 }

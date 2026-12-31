@@ -1,9 +1,21 @@
-export type SectionId = 'comics'; // Extend later: 'comics' | 'photos'
+export type SectionType = 'comics' | 'photos'; // Extend later: | 'music' | 'books'
+export type SectionId = string;
+export type MediaKind = 'image' | 'video';
+
+export interface UserSection {
+  id: SectionId;
+  name: string;
+  /** Optional custom heading overriding the loaded folder's name. */
+  displayTitle?: string;
+  type: SectionType;
+  createdAt: number;
+}
 
 export interface MediaItem {
   /** Relative path within the collection (used as stable key). */
   path: string;
   name: string;
+  kind: MediaKind;
   /** Lazily loads the File from disk only when needed. */
   getFile: () => Promise<File>;
 }
@@ -25,8 +37,19 @@ export interface ReadingProgress {
   updatedAt: number;
 }
 
+export interface SectionCallbacks {
+  onRemoveCollection: (collectionId: string) => void;
+}
+
 export interface GallerySection {
-  id: SectionId;
+  type: SectionType;
+  /** Shown in the "New Section" type selector and sidebar tag. */
   label: string;
-  mount: (container: HTMLElement, library: LoadedLibrary) => () => void;
+  /** Short helper text shown in the "New Section" type selector. */
+  description: string;
+  mount: (
+    container: HTMLElement,
+    library: LoadedLibrary,
+    callbacks: SectionCallbacks,
+  ) => () => void;
 }
