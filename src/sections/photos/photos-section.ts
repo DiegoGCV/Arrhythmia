@@ -45,7 +45,7 @@ interface BasicExif {
 const BTN_GHOST =
   'cursor-pointer rounded-[7px] border border-border bg-transparent px-3 py-1.5 text-[0.85rem] font-medium text-text hover:border-accent';
 const BTN_PRIMARY =
-  'cursor-pointer rounded-[7px] border border-transparent bg-accent px-3.5 py-1.5 text-[0.85rem] font-medium text-[#0b0b0e] hover:brightness-110';
+  'cursor-pointer rounded-[7px] border border-transparent bg-stageccent px-3.5 py-1.5 text-[0.85rem] font-medium text-[#0b0b0e] hover:brightness-110';
 
 function filterPhotoVideoCollections(collections: MediaCollection[]): MediaCollection[] {
   return collections
@@ -353,7 +353,7 @@ function mountPhotosSection(
 
       const removeBtn = el(
         'button',
-        'absolute top-2 right-2 flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border border-border bg-bg/85 pb-px text-base leading-none text-text opacity-100 backdrop-blur-xs transition-opacity hover:border-red-400 hover:bg-red-500/90 hover:text-white focus-visible:opacity-100 sm:opacity-0 sm:group-hover/card:opacity-100',
+        'absolute top-2 right-2 flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border border-border bg-bg/85 pb-px text-accent-fgase leading-none text-text opacity-100 backdrop-blur-xs transition-opacity hover:border-red-400 hover:bg-red-500/90 hover:text-white focus-visible:opacity-100 sm:opacity-0 sm:group-hover/card:opacity-100',
         '×',
       );
       removeBtn.type = 'button';
@@ -533,7 +533,7 @@ function mountPhotosSection(
         const isActive = entry.value === filter;
         entry.btn.setAttribute('aria-pressed', String(isActive));
         entry.btn.className = isActive
-          ? 'cursor-pointer rounded-md bg-accent px-2.5 py-1 text-xs font-medium text-[#0b0b0e]'
+          ? 'cursor-pointer rounded-md bg-stageccent px-2.5 py-1 text-xs font-medium text-[#0b0b0e]'
           : 'cursor-pointer rounded-md bg-transparent px-2.5 py-1 text-xs font-medium text-muted hover:text-text';
       }
     };
@@ -773,7 +773,7 @@ function mountPhotosSection(
     const preloadAdjacentImages = (idx: number) => {
       for (const target of [idx - 1, idx + 1]) {
         const neighbor = items[target];
-        if (!neighbor || neighbor.kind !== 'image') continue;
+        if (neighbor?.kind !== 'image') continue;
         const key = `${col.id}::${neighbor.path}`;
         if (imageCache.get(key)) continue;
         void neighbor.getFile().then((file) => {

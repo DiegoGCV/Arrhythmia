@@ -44,7 +44,7 @@ export function renderTagBadges(
       const chip = makeTagEl(
         'button',
         isActive
-          ? `${TAG_BADGE_BASE} cursor-pointer border-accent bg-accent font-medium text-[#0b0b0e]`
+          ? `${TAG_BADGE_BASE} cursor-pointer border-accent bg-stageccent font-medium text-[#0b0b0e]`
           : `${TAG_BADGE_BASE} cursor-pointer border-border bg-bg text-muted hover:border-accent hover:text-text`,
         tag,
       );
@@ -242,7 +242,7 @@ export function renderTagFilterBar(
     const chip = makeTagEl(
       'button',
       isActive
-        ? 'cursor-pointer rounded-full border border-accent bg-accent px-2.5 py-0.5 text-xs font-medium text-[#0b0b0e]'
+        ? 'cursor-pointer rounded-full border border-accent bg-stageccent px-2.5 py-0.5 text-xs font-medium text-[#0b0b0e]'
         : 'cursor-pointer rounded-full border border-border bg-surface px-2.5 py-0.5 text-xs text-muted hover:border-accent hover:text-text',
       tag,
     );

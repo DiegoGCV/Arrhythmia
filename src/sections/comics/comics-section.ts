@@ -16,6 +16,7 @@ import {
   renderTagBadges,
   renderTagFilterBar,
 } from '../../core/tags-ui';
+import { createThemeSelector } from '../../core/theme';
 import type {
   GallerySection,
   LoadedLibrary,
@@ -43,7 +44,7 @@ const PREFS_KEY = 'local-gallery-reader-prefs';
 const BTN_GHOST =
   'cursor-pointer rounded-[7px] border border-border bg-transparent px-3 py-1.5 text-[0.85rem] font-medium text-text hover:border-accent';
 const BTN_PRIMARY =
-  'cursor-pointer rounded-[7px] border border-transparent bg-accent px-3.5 py-1.5 text-[0.85rem] font-medium text-[#0b0b0e] hover:brightness-110';
+  'cursor-pointer rounded-[7px] border border-transparent bg-accent px-3.5 py-1.5 text-[0.85rem] font-medium text-accent-fg hover:brightness-110';
 
 const READER_IMG_CLASS = [
   'h-auto',
@@ -87,7 +88,7 @@ function applyStatusBadge(badge: HTMLElement, status: ReadStatus): void {
   } else if (status === 'reading') {
     badge.textContent = 'Reading';
     badge.className =
-      'absolute top-2 left-2 rounded-full bg-accent px-2 py-0.5 text-[0.65rem] font-semibold text-[#0b0b0e]';
+      'absolute top-2 left-2 rounded-full bg-accent px-2 py-0.5 text-[0.65rem] font-semibold text-accent-fg';
   } else {
     badge.textContent = 'Unread';
     badge.className =
@@ -160,7 +161,7 @@ function createSegmentedSetting<T extends string>(
       const isActive = entry.value === active;
       entry.btn.setAttribute('aria-pressed', String(isActive));
       entry.btn.className = isActive
-        ? 'cursor-pointer rounded-md bg-accent px-3 py-1.5 text-sm font-medium text-[#0b0b0e]'
+        ? 'cursor-pointer rounded-md bg-accent px-3 py-1.5 text-sm font-medium text-accent-fg'
         : 'cursor-pointer rounded-md bg-transparent px-3 py-1.5 text-sm font-medium text-muted hover:text-text';
     }
   };
@@ -256,7 +257,6 @@ function mountComicsSection(
       return;
     }
 
-    // Status filter pills
     const filterRow = el('div', 'mb-3 flex flex-wrap items-center gap-2');
     const statusBar = el('div', 'flex gap-1 rounded-lg border border-border bg-surface p-1');
     const statusBtns: { value: StatusFilter; btn: HTMLButtonElement }[] = [];
@@ -266,7 +266,7 @@ function mountComicsSection(
         const active = entry.value === statusFilter;
         entry.btn.setAttribute('aria-pressed', String(active));
         entry.btn.className = active
-          ? 'cursor-pointer rounded-md bg-accent px-2.5 py-1 text-xs font-medium text-[#0b0b0e]'
+          ? 'cursor-pointer rounded-md bg-accent px-2.5 py-1 text-xs font-medium text-accent-fg'
           : 'cursor-pointer rounded-md bg-transparent px-2.5 py-1 text-xs font-medium text-muted hover:text-text';
       }
     };
@@ -439,7 +439,7 @@ function mountComicsSection(
 
       const coverWrap = el(
         'div',
-        'flex aspect-2/3 w-full items-center justify-center overflow-hidden bg-[#0b0b0e]',
+        'flex aspect-2/3 w-full items-center justify-center overflow-hidden bg-stage',
       );
       coverWrap.append(el('div', 'text-xs text-muted', 'Loading...'));
 
@@ -559,7 +559,7 @@ function mountComicsSection(
     let isSettingsOpen = false;
     let activeWebtoonObserver: IntersectionObserver | null = null;
 
-    const reader = el('div', 'fixed inset-0 z-20 flex flex-col bg-[#0a0a0c]');
+    const reader = el('div', 'fixed inset-0 z-20 flex flex-col bg-stage');
     const bar = el('div', 'flex items-center gap-2 border-b border-border bg-bg/95 px-3 py-2');
 
     const backBtn = el('button', BTN_GHOST, '← Library');
@@ -633,6 +633,8 @@ function mountComicsSection(
     modalHeader.append(modalTitle, modalCloseBtn);
 
     const modalBody = el('div', 'flex flex-col gap-5 p-4');
+
+    const themeSelector = createThemeSelector();
 
     const directionSetting = createSegmentedSetting<Direction>(
       'Reading Direction',
@@ -708,6 +710,7 @@ function mountComicsSection(
     });
 
     modalBody.append(
+      themeSelector.row,
       directionSetting.row,
       fitSetting.row,
       nameEditor.row,
@@ -735,6 +738,7 @@ function mountComicsSection(
       modalBackdrop.classList.toggle('hidden', !open);
       modalBackdrop.classList.toggle('flex', open);
       if (open) {
+        themeSelector.sync();
         directionSetting.sync();
         fitSetting.sync();
         nameEditor.sync();
@@ -767,7 +771,11 @@ function mountComicsSection(
 
     const syncButtons = () => {
       modeBtn.textContent =
-        prefs.viewMode === 'single' ? 'Single' : prefs.viewMode === 'double' ? 'Double' : 'Webtoon';
+        prefs.viewMode === 'single'
+          ? 'Single'
+          : prefs.viewMode === 'double'
+            ? 'Double'
+            : 'Webtoon';
       stage.dataset.mode = prefs.viewMode;
       stage.dataset.fit = prefs.fitMode;
     };
@@ -944,7 +952,11 @@ function mountComicsSection(
 
     modeBtn.addEventListener('click', () => {
       prefs.viewMode =
-        prefs.viewMode === 'single' ? 'double' : prefs.viewMode === 'double' ? 'webtoon' : 'single';
+        prefs.viewMode === 'single'
+          ? 'double'
+          : prefs.viewMode === 'double'
+            ? 'webtoon'
+            : 'single';
       savePrefs(prefs);
       void renderPage();
     });
@@ -955,6 +967,7 @@ function mountComicsSection(
 
     activeCleanup = () => {
       renderToken++;
+      themeSelector.destroy();
       zoomPan.destroy();
       activeWebtoonObserver?.disconnect();
       activeWebtoonObserver = null;

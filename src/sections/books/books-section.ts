@@ -42,7 +42,7 @@ interface BookEntry {
 const BTN_GHOST =
   'cursor-pointer rounded-[7px] border border-border bg-transparent px-3 py-1.5 text-[0.85rem] font-medium text-text hover:border-accent';
 const BTN_PRIMARY =
-  'cursor-pointer rounded-[7px] border border-transparent bg-accent px-3.5 py-1.5 text-[0.85rem] font-medium text-[#0b0b0e] hover:brightness-110';
+  'cursor-pointer rounded-[7px] border border-transparent bg-stageccent px-3.5 py-1.5 text-[0.85rem] font-medium text-[#0b0b0e] hover:brightness-110';
 
 function el<K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -93,7 +93,7 @@ function applyStatusBadge(badge: HTMLElement, status: ReadStatus): void {
   } else if (status === 'reading') {
     badge.textContent = 'Reading';
     badge.className =
-      'absolute top-2 left-2 rounded-full bg-accent px-2 py-0.5 text-[0.65rem] font-semibold text-[#0b0b0e]';
+      'absolute top-2 left-2 rounded-full bg-stageccent px-2 py-0.5 text-[0.65rem] font-semibold text-[#0b0b0e]';
   } else {
     badge.textContent = 'Unread';
     badge.className =
@@ -179,7 +179,7 @@ function mountBooksSection(
         const active = entry.value === statusFilter;
         entry.btn.setAttribute('aria-pressed', String(active));
         entry.btn.className = active
-          ? 'cursor-pointer rounded-md bg-accent px-2.5 py-1 text-xs font-medium text-[#0b0b0e]'
+          ? 'cursor-pointer rounded-md bg-stageccent px-2.5 py-1 text-xs font-medium text-[#0b0b0e]'
           : 'cursor-pointer rounded-md bg-transparent px-2.5 py-1 text-xs font-medium text-muted hover:text-text';
       }
     };
@@ -330,7 +330,7 @@ function mountBooksSection(
 
       const removeBtn = el(
         'button',
-        'absolute top-2 right-2 flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border border-border bg-bg/85 pb-px text-base leading-none text-text opacity-100 backdrop-blur-xs transition-opacity hover:border-red-400 hover:bg-red-500/90 hover:text-white focus-visible:opacity-100 sm:opacity-0 sm:group-hover/card:opacity-100',
+        'absolute top-2 right-2 flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border border-border bg-bg/85 pb-px text-accent-fgase leading-none text-text opacity-100 backdrop-blur-xs transition-opacity hover:border-red-400 hover:bg-red-500/90 hover:text-white focus-visible:opacity-100 sm:opacity-0 sm:group-hover/card:opacity-100',
         '×',
       );
       removeBtn.type = 'button';

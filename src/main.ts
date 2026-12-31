@@ -23,6 +23,7 @@ import {
   saveUserSections,
   unmarkCollectionsRemoved,
 } from './core/storage';
+import { createThemeSelector, initTheme } from './core/theme';
 import type {
   LoadedLibrary,
   MediaCollection,
@@ -34,11 +35,12 @@ import { getSectionHandler, SECTION_TYPES } from './sections/registry';
 import './styles.css';
 
 registerSW({ immediate: true });
+initTheme();
 
 const SIDEBAR_KEY = 'arrhythmia-sidebar-open';
 
 const BTN_PRIMARY =
-  'cursor-pointer rounded-[7px] border border-transparent bg-accent px-3.5 py-[0.42rem] text-[0.85rem] font-medium text-[#0b0b0e] hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-40';
+  'cursor-pointer rounded-[7px] border border-transparent bg-accent px-3.5 py-[0.42rem] text-[0.85rem] font-medium text-accent-fg hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-40';
 const BTN_GHOST =
   'cursor-pointer rounded-[7px] border border-border bg-transparent px-3.5 py-[0.42rem] text-[0.85rem] font-medium text-text hover:border-accent disabled:cursor-not-allowed disabled:opacity-40';
 const BTN_DANGER =
@@ -156,7 +158,7 @@ quickJumpBtn.title = 'Quick Jump (Ctrl+K)';
 quickJumpBtn.append(
   el(
     'kbd',
-    'rounded border border-border bg-bg px-1 py-0.5 text-[0.65rem] font-sans text-muted',
+    'rounded border border-border bg-bg px-1 py-0.5 font-sans text-[0.65rem] text-muted',
     'Ctrl+K',
   ),
 );
@@ -243,7 +245,10 @@ const qjFooter = el(
   'div',
   'flex items-center justify-between border-t border-border px-4 py-2 text-[0.7rem] text-muted',
 );
-qjFooter.append(el('span', '', '↑↓ navigate · Enter select · Esc close'), el('span', '', 'Ctrl+K'));
+qjFooter.append(
+  el('span', '', '↑↓ navigate · Enter select · Esc close'),
+  el('span', '', 'Ctrl+K'),
+);
 qjPanel.append(qjInput, qjList, qjFooter);
 qjBackdrop.append(qjPanel);
 
@@ -257,7 +262,10 @@ newPanel.setAttribute('role', 'dialog');
 newPanel.setAttribute('aria-modal', 'true');
 newPanel.setAttribute('aria-labelledby', 'new-section-title');
 
-const newHeader = el('div', 'flex items-center justify-between border-b border-border px-4 py-3');
+const newHeader = el(
+  'div',
+  'flex items-center justify-between border-b border-border px-4 py-3',
+);
 const newTitle = el('h3', 'm-0 text-[0.95rem] font-semibold', 'New Section');
 newTitle.id = 'new-section-title';
 const newCloseBtn = el('button', MODAL_CLOSE, '×');
@@ -356,7 +364,10 @@ delPanel.setAttribute('role', 'dialog');
 delPanel.setAttribute('aria-modal', 'true');
 delPanel.setAttribute('aria-labelledby', 'delete-section-title');
 
-const delHeader = el('div', 'flex items-center justify-between border-b border-border px-4 py-3');
+const delHeader = el(
+  'div',
+  'flex items-center justify-between border-b border-border px-4 py-3',
+);
 const delTitle = el('h3', 'm-0 text-[0.95rem] font-semibold', 'Delete Section');
 delTitle.id = 'delete-section-title';
 const delCloseBtn = el('button', MODAL_CLOSE, '×');
@@ -388,7 +399,10 @@ modalPanel.setAttribute('role', 'dialog');
 modalPanel.setAttribute('aria-modal', 'true');
 modalPanel.setAttribute('aria-labelledby', 'app-settings-title');
 
-const modalHeader = el('div', 'flex items-center justify-between border-b border-border px-4 py-3');
+const modalHeader = el(
+  'div',
+  'flex items-center justify-between border-b border-border px-4 py-3',
+);
 const modalTitle = el('h3', 'm-0 text-[0.95rem] font-semibold', 'Settings');
 modalTitle.id = 'app-settings-title';
 const modalCloseBtn = el('button', MODAL_CLOSE, '×');
@@ -440,6 +454,11 @@ modalStatus.setAttribute('role', 'status');
 
 sectionGroup.append(sectionLabel, titlesForm, modalReopenBtn, modalClearSectionBtn, modalStatus);
 
+// Theme group
+const appThemeSelector = createThemeSelector();
+const themeGroup = el('div', 'flex flex-col gap-3 border-t border-border pt-4');
+themeGroup.append(appThemeSelector.row);
+
 // Backup group
 const backupGroup = el('div', 'flex flex-col gap-2.5 border-t border-border pt-4');
 backupGroup.append(
@@ -447,7 +466,7 @@ backupGroup.append(
   el(
     'p',
     'm-0 text-xs leading-relaxed text-muted',
-    'Export or import sections, custom names, tags, reading progress, and preferences as JSON. Local folder handles must be re-selected once on a new device.',
+    'Export or import sections, custom names, tags, reading progress, theme, and preferences as JSON. Local folder handles must be re-selected once on a new device.',
   ),
 );
 const backupRow = el('div', 'grid grid-cols-2 gap-2');
@@ -467,7 +486,7 @@ dangerGroup.append(
   el(
     'p',
     'm-0 text-xs leading-relaxed text-muted',
-    'Removes all custom sections, saved folders, reading progress, custom names, tags, hidden items, and reader preferences. Files on your computer are never touched.',
+    'Removes all custom sections, saved folders, reading progress, custom names, tags, hidden items, theme, and reader preferences. Files on your computer are never touched.',
   ),
 );
 
@@ -487,9 +506,12 @@ nukeBtn.type = 'button';
 nukeBtn.disabled = true;
 
 dangerGroup.append(confirmLabel, nukeBtn);
-modalBody.append(sectionGroup, backupGroup, dangerGroup);
+modalBody.append(sectionGroup, themeGroup, backupGroup, dangerGroup);
 
-const modalFooter = el('div', 'flex items-center justify-between border-t border-border px-4 py-3');
+const modalFooter = el(
+  'div',
+  'flex items-center justify-between border-t border-border px-4 py-3',
+);
 modalFooter.append(el('span', 'text-xs text-muted', 'Press Esc to close'));
 const modalDoneBtn = el('button', BTN_PRIMARY, 'Done');
 modalDoneBtn.type = 'button';
@@ -528,7 +550,10 @@ function syncHeader() {
     : '';
 }
 
-function mergeLibraries(existing: LoadedLibrary | null, incoming: LoadedLibrary): LoadedLibrary {
+function mergeLibraries(
+  existing: LoadedLibrary | null,
+  incoming: LoadedLibrary,
+): LoadedLibrary {
   const byId = new Map<string, MediaCollection>();
   if (existing) {
     for (const col of existing.collections) byId.set(col.id, col);
@@ -826,9 +851,7 @@ function collectQuickJumpItems(): QuickJumpItem[] {
         for (const item of col.items) {
           if (item.kind !== 'pdf') continue;
           const id = `${col.id}::${item.path}`;
-          const orig = item.name.toLowerCase().endsWith('.pdf')
-            ? item.name.slice(0, -4)
-            : item.name;
+          const orig = item.name.toLowerCase().endsWith('.pdf') ? item.name.slice(0, -4) : item.name;
           const display = getCollectionDisplayName(id, orig);
           const tags = getCollectionTags(id);
           for (const t of tags) sectionTags.add(t);
@@ -975,6 +998,7 @@ async function setSettingsOpen(open: boolean) {
   backupStatus.textContent = '';
   nukeCheckbox.checked = false;
   nukeBtn.disabled = true;
+  appThemeSelector.sync();
 
   const section = getActiveSection();
   sectionGroup.classList.toggle('hidden', !section);
@@ -1219,6 +1243,7 @@ importBtn.addEventListener('click', () => {
     try {
       const text = await file.text();
       const summary = await importBackupData(text);
+      initTheme();
       userSections = getUserSections();
       if (!activeSectionId || !userSections.some((s) => s.id === activeSectionId)) {
         activeSectionId = userSections[0]?.id ?? null;
@@ -1264,6 +1289,7 @@ modalClearSectionBtn.addEventListener('click', async () => {
 nukeBtn.addEventListener('click', async () => {
   if (!nukeCheckbox.checked) return;
   await nukeAllData();
+  initTheme();
   libraries.clear();
   userSections = getUserSections();
   activeSectionId = userSections[0]?.id ?? null;

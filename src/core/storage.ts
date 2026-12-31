@@ -1,5 +1,6 @@
 import { type DBSchema, openDB } from 'idb';
 import type { DirectoryHandleLike } from './fs-loader';
+import { applyTheme, getSavedTheme, isValidTheme, type ThemeId } from './theme';
 import type { ReadingProgress, SectionId, SectionType, UserSection } from './types';
 
 interface GalleryDB extends DBSchema {
@@ -347,6 +348,7 @@ export interface ArrhythmiaBackup {
   app: 'arrhythmia';
   version: 1;
   exportedAt: string;
+  theme?: ThemeId;
   sections: UserSection[];
   tags: Record<string, string[]>;
   collectionNames: Record<string, string>;
@@ -375,6 +377,7 @@ export async function exportBackupData(): Promise<ArrhythmiaBackup> {
     app: 'arrhythmia',
     version: 1,
     exportedAt: new Date().toISOString(),
+    theme: getSavedTheme(),
     sections,
     tags: readStringArrayMap(TAGS_KEY),
     collectionNames: readStringMap(COLLECTION_NAMES_KEY),
@@ -390,6 +393,10 @@ export async function importBackupData(
   const parsed = JSON.parse(rawJson) as Partial<ArrhythmiaBackup>;
   if (typeof parsed !== 'object' || parsed === null) {
     throw new Error('Invalid backup file format.');
+  }
+
+  if (isValidTheme(parsed.theme)) {
+    applyTheme(parsed.theme);
   }
 
   let sectionsCount = 0;
