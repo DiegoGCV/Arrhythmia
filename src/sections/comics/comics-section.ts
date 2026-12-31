@@ -1,5 +1,16 @@
 import { createThumbnailUrl, ObjectUrlCache } from '../../core/image-utils';
-import { getProgress, saveProgress } from '../../core/storage';
+import {
+  getCollectionTags,
+  getProgress,
+  saveProgress,
+  setCollectionTags,
+} from '../../core/storage';
+import {
+  createTagsEditor,
+  matchesSelectedTags,
+  renderTagBadges,
+  renderTagFilterBar,
+} from '../../core/tags-ui';
 import type {
   GallerySection,
   LoadedLibrary,
@@ -92,7 +103,6 @@ interface SegmentOption<T extends string> {
 
 /**
  * Reusable segmented control row for the reader settings modal.
- * Makes it trivial to add new settings later.
  */
 function createSegmentedSetting<T extends string>(
   label: string,
@@ -144,6 +154,7 @@ function mountComicsSection(
   const prefs = loadPrefs();
   const coverUrls = new Map<string, string>();
   const readerCache = new ObjectUrlCache(18);
+  const selectedTags = new Set<string>();
   let activeCollections = filterImageCollections(library.collections);
   let activeCleanup: (() => void) | null = null;
   let disposed = false;
@@ -155,7 +166,7 @@ function mountComicsSection(
     container.replaceChildren();
 
     const wrapper = el('div', 'mx-auto max-w-[1400px] p-5');
-    const toolbar = el('div', 'mb-5 flex flex-wrap items-center justify-between gap-3');
+    const toolbar = el('div', 'mb-3 flex flex-wrap items-center justify-between gap-3');
 
     const title = el('h2', 'm-0 text-[1.1rem] font-semibold');
     const syncTitle = () => {
@@ -172,22 +183,58 @@ function mountComicsSection(
     search.setAttribute('aria-label', 'Filter comics');
 
     toolbar.append(title, search);
+
     if (activeCollections.length === 0) {
       const empty = el(
         'p',
         'mt-16 text-center text-sm text-muted',
-        'No image files found in the loaded folders. Switch to Photos & Videos to view videos.',
+        'No image files found in the loaded folders. Videos and non-image files are ignored here.',
       );
       wrapper.append(toolbar, empty);
       container.append(wrapper);
       return;
     }
 
+    const tagFilterBar = el('div', 'mb-4 hidden flex-wrap items-center gap-1.5');
+    const noMatchMsg = el(
+      'p',
+      'mt-12 hidden text-center text-sm text-muted',
+      'No comics match your search or selected tags.',
+    );
     const grid = el('div', 'grid grid-cols-[repeat(auto-fill,minmax(170px,1fr))] gap-4');
-    wrapper.append(toolbar, grid);
+    wrapper.append(toolbar, tagFilterBar, grid, noMatchMsg);
     container.append(wrapper);
 
-    const cards = new Map<HTMLElement, { col: MediaCollection; coverWrap: HTMLElement }>();
+    const cards = new Map<
+      HTMLElement,
+      { col: MediaCollection; coverWrap: HTMLElement; tags: string[] }
+    >();
+
+    const applyFilters = () => {
+      const q = search.value.trim().toLowerCase();
+      let visibleCount = 0;
+      for (const [node, entry] of cards.entries()) {
+        const matchesName = q.length === 0 || entry.col.name.toLowerCase().includes(q);
+        const matchesTags = matchesSelectedTags(entry.tags, selectedTags);
+        const show = matchesName && matchesTags;
+        node.classList.toggle('hidden', !show);
+        node.classList.toggle('flex', show);
+        if (show) visibleCount++;
+      }
+      noMatchMsg.classList.toggle('hidden', visibleCount > 0 || cards.size === 0);
+    };
+
+    const syncTagFilters = () => {
+      renderTagFilterBar(
+        tagFilterBar,
+        [...cards.values()].map((c) => c.tags),
+        selectedTags,
+        () => {
+          syncTagFilters();
+          applyFilters();
+        },
+      );
+    };
 
     // Lazy-generate thumbnails as cards scroll into view
     const observer = new IntersectionObserver(
@@ -257,7 +304,11 @@ function mountComicsSection(
       const progressBar = el('div', 'h-full w-0 bg-accent');
       progressTrack.append(progressBar);
 
-      meta.append(name, count, progressTrack);
+      const tags = getCollectionTags(col.id);
+      const badgeRow = el('div', 'mt-1 flex flex-wrap gap-1');
+      renderTagBadges(badgeRow, tags);
+
+      meta.append(name, count, progressTrack, badgeRow);
       openCardBtn.append(coverWrap, meta);
 
       openCardBtn.addEventListener('click', () => {
@@ -286,12 +337,14 @@ function mountComicsSection(
 
         activeCollections = activeCollections.filter((c) => c.id !== col.id);
         syncTitle();
+        syncTagFilters();
+        applyFilters();
         callbacks.onRemoveCollection(col.id);
       });
 
       card.append(openCardBtn, removeBtn);
       grid.append(card);
-      cards.set(card, { col, coverWrap });
+      cards.set(card, { col, coverWrap, tags });
       observer.observe(card);
 
       // Load saved reading progress asynchronously
@@ -303,14 +356,10 @@ function mountComicsSection(
       });
     }
 
-    const onSearch = () => {
-      const q = search.value.trim().toLowerCase();
-      for (const [node, entry] of cards.entries()) {
-        const shouldHide = q.length > 0 && !entry.col.name.toLowerCase().includes(q);
-        node.classList.toggle('hidden', shouldHide);
-        node.classList.toggle('flex', !shouldHide);
-      }
-    };
+    syncTagFilters();
+    applyFilters();
+
+    const onSearch = () => applyFilters();
     search.addEventListener('input', onSearch);
 
     activeCleanup = () => {
@@ -331,6 +380,7 @@ function mountComicsSection(
     let currentIndex = Math.min(Math.max(0, saved?.pageIndex ?? 0), col.items.length - 1);
     let renderToken = 0;
     let isSettingsOpen = false;
+    let activeWebtoonObserver: IntersectionObserver | null = null;
 
     const reader = el('div', 'fixed inset-0 z-20 flex flex-col bg-[#0a0a0c]');
     const bar = el('div', 'flex items-center gap-2 border-b border-border bg-bg/95 px-3 py-2');
@@ -431,8 +481,12 @@ function mountComicsSection(
       },
     );
 
-    // Add future reader settings rows right here.
-    modalBody.append(directionSetting.row, fitSetting.row);
+    const tagsEditor = createTagsEditor(
+      () => getCollectionTags(col.id),
+      (tags) => setCollectionTags(col.id, tags),
+    );
+
+    modalBody.append(directionSetting.row, fitSetting.row, tagsEditor.row);
 
     const modalFooter = el(
       'div',
@@ -456,6 +510,7 @@ function mountComicsSection(
       if (open) {
         directionSetting.sync();
         fitSetting.sync();
+        tagsEditor.sync();
         modalCloseBtn.focus();
       } else {
         settingsBtn.focus();
@@ -483,13 +538,19 @@ function mountComicsSection(
 
     const syncButtons = () => {
       modeBtn.textContent =
-        prefs.viewMode === 'single' ? 'Single' : prefs.viewMode === 'double' ? 'Double' : 'Webtoon';
+        prefs.viewMode === 'single'
+          ? 'Single'
+          : prefs.viewMode === 'double'
+            ? 'Double'
+            : 'Webtoon';
       stage.dataset.mode = prefs.viewMode;
       stage.dataset.fit = prefs.fitMode;
     };
 
     const renderPage = async () => {
       const token = ++renderToken;
+      activeWebtoonObserver?.disconnect();
+      activeWebtoonObserver = null;
       syncButtons();
       slider.value = String(currentIndex);
       void saveProgress(col.id, currentIndex);
@@ -517,6 +578,7 @@ function mountComicsSection(
           },
           { root: stage, rootMargin: '600px 0px' },
         );
+        activeWebtoonObserver = webtoonObserver;
 
         col.items.forEach((item, idx) => {
           const img = el('img', 'block h-auto min-h-[400px] w-[min(100%,920px)]');
@@ -629,7 +691,10 @@ function mountComicsSection(
     stage.addEventListener('click', onStageClick);
     settingsBtn.addEventListener('click', () => setSettingsOpen(true));
     modalCloseBtn.addEventListener('click', () => setSettingsOpen(false));
-    modalDoneBtn.addEventListener('click', () => setSettingsOpen(false));
+    modalDoneBtn.addEventListener('click', () => {
+      tagsEditor.commit();
+      setSettingsOpen(false);
+    });
     modalBackdrop.addEventListener('click', (ev) => {
       if (ev.target === modalBackdrop) setSettingsOpen(false);
     });
@@ -642,7 +707,11 @@ function mountComicsSection(
 
     modeBtn.addEventListener('click', () => {
       prefs.viewMode =
-        prefs.viewMode === 'single' ? 'double' : prefs.viewMode === 'double' ? 'webtoon' : 'single';
+        prefs.viewMode === 'single'
+          ? 'double'
+          : prefs.viewMode === 'double'
+            ? 'webtoon'
+            : 'single';
       savePrefs(prefs);
       void renderPage();
     });
@@ -653,6 +722,8 @@ function mountComicsSection(
 
     activeCleanup = () => {
       renderToken++;
+      activeWebtoonObserver?.disconnect();
+      activeWebtoonObserver = null;
       window.removeEventListener('keydown', onKeyDown);
       if (document.fullscreenElement === reader) {
         void document.exitFullscreen();

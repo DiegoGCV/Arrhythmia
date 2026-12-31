@@ -14,6 +14,7 @@ interface GalleryDB extends DBSchema {
 }
 
 const LEGACY_SINGLE_HANDLE_KEY = 'last-root';
+const TAGS_KEY = 'arrhythmia-tags';
 const LEGACY_HANDLES_KEY = 'saved-roots';
 const LEGACY_REMOVED_IDS_KEY = 'arrhythmia-removed-collections';
 const SECTIONS_KEY = 'arrhythmia-sections';
@@ -172,6 +173,18 @@ export async function clearSectionData(
     await db.delete('progress', colId);
   }
 
+  if (collectionIdsToClearProgress.length > 0) {
+    const tagMap = readAllTags();
+    let tagsChanged = false;
+    for (const colId of collectionIdsToClearProgress) {
+      if (colId in tagMap) {
+        delete tagMap[colId];
+        tagsChanged = true;
+      }
+    }
+    if (tagsChanged) writeAllTags(tagMap);
+  }
+
   try {
     localStorage.removeItem(removedKey(sectionId));
     if (sectionId === 'comics') {
@@ -193,7 +206,58 @@ export async function nukeAllData(): Promise<void> {
         localStorage.removeItem(key);
       }
     }
+    // Keep sections explicitly empty so defaults aren't recreated now or on reload
+    localStorage.setItem(SECTIONS_KEY, '[]');
   } catch {
     // Ignore storage errors
   }
+}
+
+export function parseTagsInput(raw: string): string[] {
+  const seen = new Set<string>();
+  for (const part of raw.split(',')) {
+    const tag = part.trim().toLowerCase();
+    if (tag.length > 0) seen.add(tag);
+  }
+  return [...seen];
+}
+
+function readAllTags(): Record<string, string[]> {
+  try {
+    const raw = localStorage.getItem(TAGS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
+      return parsed as Record<string, string[]>;
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return {};
+}
+
+function writeAllTags(map: Record<string, string[]>): void {
+  try {
+    localStorage.setItem(TAGS_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function getCollectionTags(collectionId: string): string[] {
+  const map = readAllTags();
+  const list = map[collectionId];
+  return Array.isArray(list) ? list.filter((t): t is string => typeof t === 'string') : [];
+}
+
+export function setCollectionTags(collectionId: string, tags: string[]): string[] {
+  const map = readAllTags();
+  const normalized = parseTagsInput(tags.join(','));
+  if (normalized.length === 0) {
+    delete map[collectionId];
+  } else {
+    map[collectionId] = normalized;
+  }
+  writeAllTags(map);
+  return normalized;
 }
