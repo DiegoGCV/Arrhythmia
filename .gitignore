@@ -1,0 +1,39 @@
+# Dependencies
+node_modules/
+
+# Build output & caches
+dist/
+dist-ssr/
+.vite/
+*.tsbuildinfo
+coverage/
+
+# Logs
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+# Environment files
+.env
+.env.*
+!.env.example
+
+# Generated PWA icons (optional: uncomment if you regenerate them via npm run generate-pwa-assets)
+# public/pwa-*.png
+# public/maskable-icon-*.png
+# public/apple-touch-icon-*.png
+# public/favicon.ico
+
+# Local / editor / OS files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.local
+*.swp
+*.swo

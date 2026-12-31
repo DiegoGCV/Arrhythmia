@@ -1,0 +1,20 @@
+@import "tailwindcss";
+
+@theme {
+  --color-bg: #111114;
+  --color-surface: #18181f;
+  --color-border: #2a2a35;
+  --color-text: #e4e4e7;
+  --color-muted: #9898a6;
+  --color-accent: #818cf8;
+}
+
+@layer base {
+  :root {
+    color-scheme: dark;
+  }
+
+  body {
+    @apply m-0 bg-bg text-text font-sans;
+  }
+}
