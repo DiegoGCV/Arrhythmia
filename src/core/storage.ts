@@ -14,15 +14,17 @@ interface GalleryDB extends DBSchema {
 }
 
 const LEGACY_SINGLE_HANDLE_KEY = 'last-root';
-const TAGS_KEY = 'arrhythmia-tags';
 const LEGACY_HANDLES_KEY = 'saved-roots';
 const LEGACY_REMOVED_IDS_KEY = 'arrhythmia-removed-collections';
 const SECTIONS_KEY = 'arrhythmia-sections';
+const TAGS_KEY = 'arrhythmia-tags';
+const COLLECTION_NAMES_KEY = 'arrhythmia-collection-names';
+const READER_PREFS_KEY = 'local-gallery-reader-prefs';
 
 const handlesKey = (sectionId: SectionId) => `saved-roots:${sectionId}`;
 const removedKey = (sectionId: SectionId) => `arrhythmia-removed-collections:${sectionId}`;
 
-const VALID_TYPES = new Set<SectionType>(['comics', 'photos']);
+const VALID_TYPES = new Set<SectionType>(['comics', 'photos', 'books']);
 
 function createDefaultSections(): UserSection[] {
   const now = Date.now();
@@ -82,7 +84,6 @@ export async function getSavedDirectoryHandles(
   const scoped = await db.get('handles', handlesKey(sectionId));
   if (Array.isArray(scoped)) return scoped;
 
-  // One-time fallback so previously saved folders remain in the default 'comics' section
   if (sectionId === 'comics') {
     const legacyList = await db.get('handles', LEGACY_HANDLES_KEY);
     if (Array.isArray(legacyList)) return legacyList;
@@ -106,14 +107,40 @@ export async function addSavedDirectoryHandle(
   await db.put('handles', [...existing, handle], handlesKey(sectionId));
 }
 
-export async function saveProgress(collectionId: string, pageIndex: number): Promise<void> {
+export async function saveProgress(
+  collectionId: string,
+  pageIndex: number,
+  completed?: boolean,
+): Promise<void> {
   const db = await dbPromise;
-  await db.put('progress', { pageIndex, updatedAt: Date.now() }, collectionId);
+  const value: ReadingProgress = {
+    pageIndex,
+    updatedAt: Date.now(),
+    ...(completed !== undefined ? { completed } : {}),
+  };
+  await db.put('progress', value, collectionId);
 }
 
 export async function getProgress(collectionId: string): Promise<ReadingProgress | undefined> {
   const db = await dbPromise;
   return db.get('progress', collectionId);
+}
+
+export async function deleteProgress(collectionId: string): Promise<void> {
+  const db = await dbPromise;
+  await db.delete('progress', collectionId);
+}
+
+export async function getAllProgress(): Promise<Record<string, ReadingProgress>> {
+  const db = await dbPromise;
+  const tx = db.transaction('progress', 'readonly');
+  const out: Record<string, ReadingProgress> = {};
+  let cursor = await tx.store.openCursor();
+  while (cursor) {
+    out[cursor.key] = cursor.value;
+    cursor = await cursor.continue();
+  }
+  return out;
 }
 
 export function getRemovedCollectionIds(sectionId: SectionId): Set<string> {
@@ -152,13 +179,107 @@ export function unmarkCollectionsRemoved(sectionId: SectionId, collectionIds: st
   let changed = false;
   for (const id of collectionIds) {
     if (ids.delete(id)) changed = true;
+    const prefix = `${id}::`;
+    for (const entry of [...ids]) {
+      if (entry.startsWith(prefix)) {
+        ids.delete(entry);
+        changed = true;
+      }
+    }
   }
   if (changed) writeRemovedCollectionIds(sectionId, ids);
 }
 
+// ---------- Tags ----------
+export function parseTagsInput(raw: string): string[] {
+  const seen = new Set<string>();
+  for (const part of raw.split(',')) {
+    const tag = part.trim().toLowerCase();
+    if (tag.length > 0) seen.add(tag);
+  }
+  return [...seen];
+}
+
+function readStringArrayMap(key: string): Record<string, string[]> {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
+      return parsed as Record<string, string[]>;
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return {};
+}
+
+function writeJson(key: string, value: unknown): void {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function getCollectionTags(collectionId: string): string[] {
+  const list = readStringArrayMap(TAGS_KEY)[collectionId];
+  return Array.isArray(list) ? list.filter((t): t is string => typeof t === 'string') : [];
+}
+
+export function setCollectionTags(collectionId: string, tags: string[]): string[] {
+  const map = readStringArrayMap(TAGS_KEY);
+  const normalized = parseTagsInput(tags.join(','));
+  if (normalized.length === 0) {
+    delete map[collectionId];
+  } else {
+    map[collectionId] = normalized;
+  }
+  writeJson(TAGS_KEY, map);
+  return normalized;
+}
+
+// ---------- Per-gallery custom display names ----------
+function readStringMap(key: string): Record<string, string> {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
+      return parsed as Record<string, string>;
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return {};
+}
+
+export function getCollectionDisplayName(collectionId: string, fallback: string): string {
+  const custom = readStringMap(COLLECTION_NAMES_KEY)[collectionId];
+  return typeof custom === 'string' && custom.trim().length > 0 ? custom.trim() : fallback;
+}
+
+export function getCustomCollectionName(collectionId: string): string {
+  const custom = readStringMap(COLLECTION_NAMES_KEY)[collectionId];
+  return typeof custom === 'string' ? custom : '';
+}
+
+export function setCollectionDisplayName(collectionId: string, name: string): string {
+  const map = readStringMap(COLLECTION_NAMES_KEY);
+  const trimmed = name.trim();
+  if (trimmed.length === 0) {
+    delete map[collectionId];
+  } else {
+    map[collectionId] = trimmed;
+  }
+  writeJson(COLLECTION_NAMES_KEY, map);
+  return trimmed;
+}
+
+// ---------- Cleanup ----------
 export async function clearSectionData(
   sectionId: SectionId,
-  collectionIdsToClearProgress: string[] = [],
+  itemKeysToClear: string[] = [],
 ): Promise<void> {
   const db = await dbPromise;
   await db.delete('handles', handlesKey(sectionId));
@@ -168,21 +289,29 @@ export async function clearSectionData(
     await db.delete('handles', LEGACY_SINGLE_HANDLE_KEY);
   }
 
-  // Only clear progress for collections belonging to this section
-  for (const colId of collectionIdsToClearProgress) {
-    await db.delete('progress', colId);
+  for (const key of itemKeysToClear) {
+    await db.delete('progress', key);
   }
 
-  if (collectionIdsToClearProgress.length > 0) {
-    const tagMap = readAllTags();
+  if (itemKeysToClear.length > 0) {
+    const tagMap = readStringArrayMap(TAGS_KEY);
+    const nameMap = readStringMap(COLLECTION_NAMES_KEY);
     let tagsChanged = false;
-    for (const colId of collectionIdsToClearProgress) {
-      if (colId in tagMap) {
-        delete tagMap[colId];
+    let namesChanged = false;
+
+    for (const key of itemKeysToClear) {
+      if (key in tagMap) {
+        delete tagMap[key];
         tagsChanged = true;
       }
+      if (key in nameMap) {
+        delete nameMap[key];
+        namesChanged = true;
+      }
     }
-    if (tagsChanged) writeAllTags(tagMap);
+
+    if (tagsChanged) writeJson(TAGS_KEY, tagMap);
+    if (namesChanged) writeJson(COLLECTION_NAMES_KEY, nameMap);
   }
 
   try {
@@ -213,51 +342,146 @@ export async function nukeAllData(): Promise<void> {
   }
 }
 
-export function parseTagsInput(raw: string): string[] {
-  const seen = new Set<string>();
-  for (const part of raw.split(',')) {
-    const tag = part.trim().toLowerCase();
-    if (tag.length > 0) seen.add(tag);
-  }
-  return [...seen];
+// ---------- Export / Import Backup ----------
+export interface ArrhythmiaBackup {
+  app: 'arrhythmia';
+  version: 1;
+  exportedAt: string;
+  sections: UserSection[];
+  tags: Record<string, string[]>;
+  collectionNames: Record<string, string>;
+  removedCollections: Record<string, string[]>;
+  readerPrefs: unknown;
+  progress: Record<string, ReadingProgress>;
 }
 
-function readAllTags(): Record<string, string[]> {
+export async function exportBackupData(): Promise<ArrhythmiaBackup> {
+  const sections = getUserSections();
+  const removedCollections: Record<string, string[]> = {};
+  for (const s of sections) {
+    const ids = [...getRemovedCollectionIds(s.id)];
+    if (ids.length > 0) removedCollections[s.id] = ids;
+  }
+
+  let readerPrefs: unknown = null;
   try {
-    const raw = localStorage.getItem(TAGS_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw);
-    if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
-      return parsed as Record<string, string[]>;
+    const raw = localStorage.getItem(READER_PREFS_KEY);
+    if (raw) readerPrefs = JSON.parse(raw);
+  } catch {
+    readerPrefs = null;
+  }
+
+  return {
+    app: 'arrhythmia',
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    sections,
+    tags: readStringArrayMap(TAGS_KEY),
+    collectionNames: readStringMap(COLLECTION_NAMES_KEY),
+    removedCollections,
+    readerPrefs,
+    progress: await getAllProgress(),
+  };
+}
+
+export async function importBackupData(
+  rawJson: string,
+): Promise<{ sectionsCount: number; progressCount: number; tagsCount: number }> {
+  const parsed = JSON.parse(rawJson) as Partial<ArrhythmiaBackup>;
+  if (typeof parsed !== 'object' || parsed === null) {
+    throw new Error('Invalid backup file format.');
+  }
+
+  let sectionsCount = 0;
+  if (Array.isArray(parsed.sections)) {
+    const valid = parsed.sections.filter(
+      (s): s is UserSection =>
+        typeof s === 'object' &&
+        s !== null &&
+        typeof s.id === 'string' &&
+        typeof s.name === 'string' &&
+        (s.displayTitle === undefined || typeof s.displayTitle === 'string') &&
+        typeof s.type === 'string' &&
+        VALID_TYPES.has(s.type as SectionType) &&
+        typeof s.createdAt === 'number',
+    );
+    saveUserSections(valid);
+    sectionsCount = valid.length;
+  }
+
+  let tagsCount = 0;
+  if (typeof parsed.tags === 'object' && parsed.tags !== null && !Array.isArray(parsed.tags)) {
+    const mergedTags = readStringArrayMap(TAGS_KEY);
+    for (const [id, list] of Object.entries(parsed.tags)) {
+      if (Array.isArray(list)) {
+        const norm = parseTagsInput(list.filter((t): t is string => typeof t === 'string').join(','));
+        if (norm.length > 0) {
+          mergedTags[id] = norm;
+          tagsCount++;
+        }
+      }
     }
-  } catch {
-    // Ignore storage errors
+    writeJson(TAGS_KEY, mergedTags);
   }
-  return {};
-}
 
-function writeAllTags(map: Record<string, string[]>): void {
-  try {
-    localStorage.setItem(TAGS_KEY, JSON.stringify(map));
-  } catch {
-    // Ignore storage errors
+  if (
+    typeof parsed.collectionNames === 'object' &&
+    parsed.collectionNames !== null &&
+    !Array.isArray(parsed.collectionNames)
+  ) {
+    const mergedNames = readStringMap(COLLECTION_NAMES_KEY);
+    for (const [id, name] of Object.entries(parsed.collectionNames)) {
+      if (typeof name === 'string' && name.trim().length > 0) {
+        mergedNames[id] = name.trim();
+      }
+    }
+    writeJson(COLLECTION_NAMES_KEY, mergedNames);
   }
-}
 
-export function getCollectionTags(collectionId: string): string[] {
-  const map = readAllTags();
-  const list = map[collectionId];
-  return Array.isArray(list) ? list.filter((t): t is string => typeof t === 'string') : [];
-}
-
-export function setCollectionTags(collectionId: string, tags: string[]): string[] {
-  const map = readAllTags();
-  const normalized = parseTagsInput(tags.join(','));
-  if (normalized.length === 0) {
-    delete map[collectionId];
-  } else {
-    map[collectionId] = normalized;
+  if (
+    typeof parsed.removedCollections === 'object' &&
+    parsed.removedCollections !== null &&
+    !Array.isArray(parsed.removedCollections)
+  ) {
+    for (const [sectionId, list] of Object.entries(parsed.removedCollections)) {
+      if (Array.isArray(list)) {
+        const ids = new Set(list.filter((id): id is string => typeof id === 'string'));
+        writeRemovedCollectionIds(sectionId, ids);
+      }
+    }
   }
-  writeAllTags(map);
-  return normalized;
+
+  if (parsed.readerPrefs && typeof parsed.readerPrefs === 'object') {
+    writeJson(READER_PREFS_KEY, parsed.readerPrefs);
+  }
+
+  let progressCount = 0;
+  if (
+    typeof parsed.progress === 'object' &&
+    parsed.progress !== null &&
+    !Array.isArray(parsed.progress)
+  ) {
+    const db = await dbPromise;
+    for (const [id, entry] of Object.entries(parsed.progress)) {
+      if (
+        typeof entry === 'object' &&
+        entry !== null &&
+        typeof entry.pageIndex === 'number' &&
+        typeof entry.updatedAt === 'number'
+      ) {
+        await db.put(
+          'progress',
+          {
+            pageIndex: entry.pageIndex,
+            updatedAt: entry.updatedAt,
+            ...(typeof entry.completed === 'boolean' ? { completed: entry.completed } : {}),
+          },
+          id,
+        );
+        progressCount++;
+      }
+    }
+  }
+
+  return { sectionsCount, progressCount, tagsCount };
 }

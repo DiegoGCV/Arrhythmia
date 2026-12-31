@@ -1,6 +1,6 @@
-export type SectionType = 'comics' | 'photos'; // Extend later: | 'music' | 'books'
+export type SectionType = 'comics' | 'photos' | 'books';
 export type SectionId = string;
-export type MediaKind = 'image' | 'video';
+export type MediaKind = 'image' | 'video' | 'pdf';
 
 export interface UserSection {
   id: SectionId;
@@ -35,10 +35,14 @@ export interface LoadedLibrary {
 export interface ReadingProgress {
   pageIndex: number;
   updatedAt: number;
+  completed?: boolean;
 }
 
 export interface SectionCallbacks {
+  sectionId: SectionId;
   onRemoveCollection: (collectionId: string) => void;
+  initialCollectionId?: string;
+  initialTag?: string;
 }
 
 export interface GallerySection {

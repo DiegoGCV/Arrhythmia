@@ -4,15 +4,20 @@ import {
   pickDirectoryFallback,
   pickDirectoryHandle,
   scanDirectoryHandle,
+  scanDroppedItems,
   supportsDirectoryPicker,
 } from './core/fs-loader';
 import { compareNatural } from './core/image-utils';
 import {
   addSavedDirectoryHandle,
   clearSectionData,
+  exportBackupData,
+  getCollectionDisplayName,
+  getCollectionTags,
   getRemovedCollectionIds,
   getSavedDirectoryHandles,
   getUserSections,
+  importBackupData,
   markCollectionRemoved,
   nukeAllData,
   saveUserSections,
@@ -49,9 +54,16 @@ const SIDEBAR_BASE =
 
 const EMPTY_HINT: Record<SectionType, string> = {
   comics:
-    'Select a folder containing comic/manga subfolders (1.png, 2.png, ...). Non-image files are ignored.',
+    'Select or drop a folder containing comic/manga subfolders (1.png, 2.png, ...). Non-image files are ignored.',
   photos:
-    'Select a folder containing photos or videos (.jpg, .png, .webp, .mp4, .mov, ...).',
+    'Select or drop a folder containing photos or videos (.jpg, .png, .webp, .mp4, .mov, ...).',
+  books: 'Select or drop a folder containing PDF books or documents (.pdf).',
+};
+
+const DEFAULT_SECTION_NAME: Record<SectionType, string> = {
+  comics: 'Comics',
+  photos: 'Photos',
+  books: 'Books',
 };
 
 function loadSidebarPref(): boolean {
@@ -84,6 +96,7 @@ let settingsOpen = false;
 let settingsToken = 0;
 let newSectionOpen = false;
 let pendingDeleteSection: UserSection | null = null;
+let quickJumpOpen = false;
 let desktopSidebarOpen = loadSidebarPref();
 let mobileSidebarOpen = false;
 
@@ -133,6 +146,21 @@ const activeHeading = el('div', 'hidden flex-1 truncate text-sm text-muted sm:bl
 
 const actions = el('div', 'ml-auto flex items-center gap-2');
 
+const quickJumpBtn = el(
+  'button',
+  `${BTN_GHOST} hidden items-center gap-1.5 text-xs text-muted sm:inline-flex`,
+  'Search',
+);
+quickJumpBtn.type = 'button';
+quickJumpBtn.title = 'Quick Jump (Ctrl+K)';
+quickJumpBtn.append(
+  el(
+    'kbd',
+    'rounded border border-border bg-bg px-1 py-0.5 text-[0.65rem] font-sans text-muted',
+    'Ctrl+K',
+  ),
+);
+
 const openBtn = el('button', BTN_PRIMARY, 'Open Folder');
 openBtn.type = 'button';
 
@@ -140,20 +168,17 @@ const settingsBtn = el('button', BTN_GHOST, 'Settings');
 settingsBtn.type = 'button';
 settingsBtn.setAttribute('aria-haspopup', 'dialog');
 
-actions.append(openBtn, settingsBtn);
+actions.append(quickJumpBtn, openBtn, settingsBtn);
 header.append(menuBtn, brand, activeHeading, actions);
 
 const bodyRow = el('div', 'relative flex min-h-0 flex-1 overflow-hidden');
-
 const sidebarBackdrop = el('div', 'fixed inset-0 z-10 hidden bg-black/50 md:hidden');
 
 const sidebar = el('aside', SIDEBAR_BASE);
 sidebar.id = 'sections-sidebar';
 sidebar.setAttribute('aria-label', 'Sections');
 
-// Fixed-width inner wrapper prevents text wrapping while desktop width animates
 const sidebarInner = el('div', 'flex h-full w-64 flex-col md:w-60');
-
 const sidebarTop = el(
   'div',
   'flex items-center justify-between border-b border-border px-3 py-2.5',
@@ -172,14 +197,55 @@ newSectionBtn.setAttribute('aria-haspopup', 'dialog');
 sidebarTop.append(newSectionBtn);
 
 const sectionList = el('nav', 'flex flex-1 flex-col gap-1 overflow-y-auto p-2');
-
 sidebarInner.append(sidebarTop, sectionList);
 sidebar.append(sidebarInner);
 
 const main = el('main', 'min-h-0 flex-1 overflow-y-auto');
-
 bodyRow.append(sidebarBackdrop, sidebar, main);
 shell.append(header, bodyRow);
+
+// ---------- Drag & Drop Overlay ----------
+const dropOverlay = el(
+  'div',
+  'pointer-events-none fixed inset-0 z-50 hidden items-center justify-center bg-bg/85 p-8 backdrop-blur-xs',
+);
+const dropCard = el(
+  'div',
+  'flex flex-col items-center gap-2 rounded-2xl border-2 border-dashed border-accent bg-surface/95 px-10 py-8 text-center shadow-2xl',
+);
+const dropTitle = el('div', 'text-lg font-semibold text-text', 'Drop folder to add');
+const dropSub = el('div', 'text-sm text-muted', '');
+dropCard.append(dropTitle, dropSub);
+dropOverlay.append(dropCard);
+
+// ---------- Quick-Jump Palette (Ctrl+K) ----------
+const qjBackdrop = el(
+  'div',
+  'fixed inset-0 z-40 hidden items-start justify-center bg-black/65 px-4 pt-[12vh] backdrop-blur-xs',
+);
+const qjPanel = el(
+  'div',
+  'flex max-h-[65vh] w-full max-w-lg flex-col overflow-hidden rounded-xl border border-border bg-surface shadow-2xl',
+);
+qjPanel.setAttribute('role', 'dialog');
+qjPanel.setAttribute('aria-modal', 'true');
+qjPanel.setAttribute('aria-label', 'Quick jump search');
+
+const qjInput = el(
+  'input',
+  'w-full border-0 border-b border-border bg-transparent px-4 py-3 text-sm text-text outline-none placeholder:text-muted',
+);
+qjInput.type = 'search';
+qjInput.placeholder = 'Jump to section, gallery, or tag...';
+
+const qjList = el('div', 'flex flex-1 flex-col gap-0.5 overflow-y-auto p-2');
+const qjFooter = el(
+  'div',
+  'flex items-center justify-between border-t border-border px-4 py-2 text-[0.7rem] text-muted',
+);
+qjFooter.append(el('span', '', '↑↓ navigate · Enter select · Esc close'), el('span', '', 'Ctrl+K'));
+qjPanel.append(qjInput, qjList, qjFooter);
+qjBackdrop.append(qjPanel);
 
 // ---------- New Section Modal ----------
 const newBackdrop = el('div', MODAL_BACKDROP);
@@ -191,10 +257,7 @@ newPanel.setAttribute('role', 'dialog');
 newPanel.setAttribute('aria-modal', 'true');
 newPanel.setAttribute('aria-labelledby', 'new-section-title');
 
-const newHeader = el(
-  'div',
-  'flex items-center justify-between border-b border-border px-4 py-3',
-);
+const newHeader = el('div', 'flex items-center justify-between border-b border-border px-4 py-3');
 const newTitle = el('h3', 'm-0 text-[0.95rem] font-semibold', 'New Section');
 newTitle.id = 'new-section-title';
 const newCloseBtn = el('button', MODAL_CLOSE, '×');
@@ -203,7 +266,6 @@ newCloseBtn.setAttribute('aria-label', 'Close new section dialog');
 newHeader.append(newTitle, newCloseBtn);
 
 const newBody = el('div', 'flex flex-col gap-4 p-4');
-
 const typeGroup = el('div', 'flex flex-col gap-2');
 typeGroup.append(
   el('div', 'text-xs font-semibold tracking-wider text-muted uppercase', 'Gallery Type'),
@@ -231,7 +293,7 @@ nameGroup.append(
 );
 const newNameInput = el('input', INPUT_CLASS);
 newNameInput.type = 'text';
-newNameInput.placeholder = 'e.g. Manga, Comics, Vacation Photos...';
+newNameInput.placeholder = 'e.g. Manga, Comics, Books, Trips...';
 newNameInput.maxLength = 48;
 newNameInput.required = true;
 newNameInput.addEventListener('input', () => {
@@ -263,7 +325,7 @@ for (const handler of SECTION_TYPES) {
   btn.addEventListener('click', () => {
     selectedType = handler.type;
     if (!nameManuallyEdited) {
-      newNameInput.value = handler.type === 'comics' ? 'Comics' : 'Photos';
+      newNameInput.value = DEFAULT_SECTION_NAME[handler.type];
     }
     syncTypeCards();
   });
@@ -294,10 +356,7 @@ delPanel.setAttribute('role', 'dialog');
 delPanel.setAttribute('aria-modal', 'true');
 delPanel.setAttribute('aria-labelledby', 'delete-section-title');
 
-const delHeader = el(
-  'div',
-  'flex items-center justify-between border-b border-border px-4 py-3',
-);
+const delHeader = el('div', 'flex items-center justify-between border-b border-border px-4 py-3');
 const delTitle = el('h3', 'm-0 text-[0.95rem] font-semibold', 'Delete Section');
 delTitle.id = 'delete-section-title';
 const delCloseBtn = el('button', MODAL_CLOSE, '×');
@@ -323,16 +382,13 @@ delBackdrop.append(delPanel);
 const modalBackdrop = el('div', MODAL_BACKDROP);
 const modalPanel = el(
   'div',
-  'w-full max-w-md overflow-hidden rounded-xl border border-border bg-surface shadow-2xl',
+  'max-h-[90vh] w-full max-w-md overflow-y-auto rounded-xl border border-border bg-surface shadow-2xl',
 );
 modalPanel.setAttribute('role', 'dialog');
 modalPanel.setAttribute('aria-modal', 'true');
 modalPanel.setAttribute('aria-labelledby', 'app-settings-title');
 
-const modalHeader = el(
-  'div',
-  'flex items-center justify-between border-b border-border px-4 py-3',
-);
+const modalHeader = el('div', 'flex items-center justify-between border-b border-border px-4 py-3');
 const modalTitle = el('h3', 'm-0 text-[0.95rem] font-semibold', 'Settings');
 modalTitle.id = 'app-settings-title';
 const modalCloseBtn = el('button', MODAL_CLOSE, '×');
@@ -367,7 +423,6 @@ displayTitleField.append(displayTitleInput);
 
 const saveTitlesBtn = el('button', `${BTN_GHOST} self-end`, 'Save Titles');
 saveTitlesBtn.type = 'submit';
-
 titlesForm.append(renameField, displayTitleField, saveTitlesBtn);
 
 const modalReopenBtn = el('button', `${BTN_GHOST} w-full text-left`, 'Reopen saved folders');
@@ -385,6 +440,26 @@ modalStatus.setAttribute('role', 'status');
 
 sectionGroup.append(sectionLabel, titlesForm, modalReopenBtn, modalClearSectionBtn, modalStatus);
 
+// Backup group
+const backupGroup = el('div', 'flex flex-col gap-2.5 border-t border-border pt-4');
+backupGroup.append(
+  el('div', 'text-xs font-semibold tracking-wider text-muted uppercase', 'Backup & Restore'),
+  el(
+    'p',
+    'm-0 text-xs leading-relaxed text-muted',
+    'Export or import sections, custom names, tags, reading progress, and preferences as JSON. Local folder handles must be re-selected once on a new device.',
+  ),
+);
+const backupRow = el('div', 'grid grid-cols-2 gap-2');
+const exportBtn = el('button', `${BTN_GHOST} text-xs`, 'Export JSON');
+exportBtn.type = 'button';
+const importBtn = el('button', `${BTN_GHOST} text-xs`, 'Import JSON');
+importBtn.type = 'button';
+backupRow.append(exportBtn, importBtn);
+const backupStatus = el('p', 'm-0 min-h-4 text-xs text-muted');
+backupStatus.setAttribute('role', 'status');
+backupGroup.append(backupRow, backupStatus);
+
 // Danger zone
 const dangerGroup = el('div', 'flex flex-col gap-3 border-t border-border pt-4');
 dangerGroup.append(
@@ -392,7 +467,7 @@ dangerGroup.append(
   el(
     'p',
     'm-0 text-xs leading-relaxed text-muted',
-    'Removes all custom sections, saved folders, reading progress, hidden items, and reader preferences. Files on your computer are never touched.',
+    'Removes all custom sections, saved folders, reading progress, custom names, tags, hidden items, and reader preferences. Files on your computer are never touched.',
   ),
 );
 
@@ -412,12 +487,9 @@ nukeBtn.type = 'button';
 nukeBtn.disabled = true;
 
 dangerGroup.append(confirmLabel, nukeBtn);
-modalBody.append(sectionGroup, dangerGroup);
+modalBody.append(sectionGroup, backupGroup, dangerGroup);
 
-const modalFooter = el(
-  'div',
-  'flex items-center justify-between border-t border-border px-4 py-3',
-);
+const modalFooter = el('div', 'flex items-center justify-between border-t border-border px-4 py-3');
 modalFooter.append(el('span', 'text-xs text-muted', 'Press Esc to close'));
 const modalDoneBtn = el('button', BTN_PRIMARY, 'Done');
 modalDoneBtn.type = 'button';
@@ -426,7 +498,7 @@ modalFooter.append(modalDoneBtn);
 modalPanel.append(modalHeader, modalBody, modalFooter);
 modalBackdrop.append(modalPanel);
 
-app.replaceChildren(shell, newBackdrop, delBackdrop, modalBackdrop);
+app.replaceChildren(shell, dropOverlay, qjBackdrop, newBackdrop, delBackdrop, modalBackdrop);
 
 // ---------- Helpers ----------
 function syncSidebar() {
@@ -456,10 +528,7 @@ function syncHeader() {
     : '';
 }
 
-function mergeLibraries(
-  existing: LoadedLibrary | null,
-  incoming: LoadedLibrary,
-): LoadedLibrary {
+function mergeLibraries(existing: LoadedLibrary | null, incoming: LoadedLibrary): LoadedLibrary {
   const byId = new Map<string, MediaCollection>();
   if (existing) {
     for (const col of existing.collections) byId.set(col.id, col);
@@ -472,8 +541,17 @@ function mergeLibraries(
   return { rootName, collections };
 }
 
-function getCollectionIdsForSection(sectionId: SectionId): string[] {
-  return libraries.get(sectionId)?.collections.map((c) => c.id) ?? [];
+function getItemKeysForSection(sectionId: SectionId): string[] {
+  const lib = libraries.get(sectionId);
+  if (!lib) return [];
+  const keys: string[] = [];
+  for (const col of lib.collections) {
+    keys.push(col.id);
+    for (const item of col.items) {
+      if (item.kind === 'pdf') keys.push(`${col.id}::${item.path}`);
+    }
+  }
+  return keys;
 }
 
 async function reopenSectionFolders(sectionId: SectionId): Promise<'ok' | 'empty'> {
@@ -621,7 +699,7 @@ function renderNoSectionsState() {
     el(
       'p',
       'm-0 mb-6 leading-relaxed text-muted',
-      'Create a section from the sidebar to start organizing comics, manga, photos, or videos.',
+      'Create a section from the sidebar to start organizing comics, manga, photos, videos, or PDFs.',
     ),
   );
   const createBtn = el('button', BTN_PRIMARY, 'Create Section');
@@ -646,7 +724,7 @@ function handleRemoveCollection(sectionId: SectionId, collectionId: string) {
   libraries.set(sectionId, { ...current, collections: remaining });
 }
 
-function renderView() {
+function renderView(opts?: { initialCollectionId?: string; initialTag?: string }) {
   const token = ++renderToken;
   unmountSection?.();
   unmountSection = null;
@@ -671,7 +749,10 @@ function renderView() {
 
   const handler = getSectionHandler(section.type);
   unmountSection = handler.mount(main, displayLibrary, {
+    sectionId: section.id,
     onRemoveCollection: (id) => handleRemoveCollection(section.id, id),
+    initialCollectionId: opts?.initialCollectionId,
+    initialTag: opts?.initialTag,
   });
 }
 
@@ -704,6 +785,152 @@ async function handleOpenFolder() {
   if (activeSectionId === section.id) {
     renderView();
   }
+}
+
+// ---------- Quick-Jump Palette Logic ----------
+interface QuickJumpItem {
+  kind: 'Section' | 'Gallery' | 'Tag';
+  title: string;
+  subtitle: string;
+  searchText: string;
+  action: () => void;
+}
+
+let qjMatches: QuickJumpItem[] = [];
+let qjActiveIdx = 0;
+
+function collectQuickJumpItems(): QuickJumpItem[] {
+  const items: QuickJumpItem[] = [];
+
+  for (const section of userSections) {
+    const handler = getSectionHandler(section.type);
+    items.push({
+      kind: 'Section',
+      title: section.name,
+      subtitle: handler.label,
+      searchText: `${section.name} ${handler.label}`.toLowerCase(),
+      action: () => {
+        activeSectionId = section.id;
+        renderSidebar();
+        renderView();
+      },
+    });
+
+    const lib = libraries.get(section.id);
+    if (!lib) continue;
+
+    const sectionTags = new Set<string>();
+
+    for (const col of lib.collections) {
+      if (section.type === 'books') {
+        for (const item of col.items) {
+          if (item.kind !== 'pdf') continue;
+          const id = `${col.id}::${item.path}`;
+          const orig = item.name.toLowerCase().endsWith('.pdf')
+            ? item.name.slice(0, -4)
+            : item.name;
+          const display = getCollectionDisplayName(id, orig);
+          const tags = getCollectionTags(id);
+          for (const t of tags) sectionTags.add(t);
+
+          items.push({
+            kind: 'Gallery',
+            title: display,
+            subtitle: `${section.name} · PDF${tags.length ? ` · ${tags.join(', ')}` : ''}`,
+            searchText: `${display} ${orig} ${section.name} ${tags.join(' ')}`.toLowerCase(),
+            action: () => {
+              activeSectionId = section.id;
+              renderSidebar();
+              renderView({ initialCollectionId: id });
+            },
+          });
+        }
+        continue;
+      }
+
+      const display = getCollectionDisplayName(col.id, col.name);
+      const tags = getCollectionTags(col.id);
+      for (const t of tags) sectionTags.add(t);
+
+      items.push({
+        kind: 'Gallery',
+        title: display,
+        subtitle: `${section.name}${tags.length ? ` · ${tags.join(', ')}` : ''}`,
+        searchText: `${display} ${col.name} ${section.name} ${tags.join(' ')}`.toLowerCase(),
+        action: () => {
+          activeSectionId = section.id;
+          renderSidebar();
+          renderView({ initialCollectionId: col.id });
+        },
+      });
+    }
+
+    for (const tag of [...sectionTags].sort(compareNatural)) {
+      items.push({
+        kind: 'Tag',
+        title: `#${tag}`,
+        subtitle: `Filter ${section.name}`,
+        searchText: `${tag} #${tag} ${section.name}`.toLowerCase(),
+        action: () => {
+          activeSectionId = section.id;
+          renderSidebar();
+          renderView({ initialTag: tag });
+        },
+      });
+    }
+  }
+
+  return items;
+}
+
+function renderQuickJumpList() {
+  const q = qjInput.value.trim().toLowerCase();
+  const all = collectQuickJumpItems();
+  qjMatches = (q.length === 0 ? all : all.filter((i) => i.searchText.includes(q))).slice(0, 40);
+  qjActiveIdx = Math.min(qjActiveIdx, Math.max(0, qjMatches.length - 1));
+
+  qjList.replaceChildren();
+  if (qjMatches.length === 0) {
+    qjList.append(el('div', 'px-3 py-6 text-center text-xs text-muted', 'No matches found.'));
+    return;
+  }
+
+  qjMatches.forEach((item, idx) => {
+    const row = el(
+      'button',
+      idx === qjActiveIdx
+        ? 'flex w-full cursor-pointer items-center justify-between gap-3 rounded-lg bg-border px-3 py-2 text-left text-text'
+        : 'flex w-full cursor-pointer items-center justify-between gap-3 rounded-lg bg-transparent px-3 py-2 text-left text-text hover:bg-bg/70',
+    );
+    row.type = 'button';
+
+    const left = el('div', 'min-w-0 flex-1');
+    left.append(
+      el('div', 'truncate text-sm font-medium', item.title),
+      el('div', 'truncate text-xs text-muted', item.subtitle),
+    );
+    const kindBadge = el(
+      'span',
+      'shrink-0 rounded border border-border bg-bg px-1.5 py-0.5 text-[0.65rem] text-muted',
+      item.kind,
+    );
+    row.append(left, kindBadge);
+    row.addEventListener('click', () => {
+      setQuickJumpOpen(false);
+      item.action();
+    });
+    qjList.append(row);
+  });
+}
+
+function setQuickJumpOpen(open: boolean) {
+  quickJumpOpen = open;
+  setModalVisible(qjBackdrop, open);
+  if (!open) return;
+  qjInput.value = '';
+  qjActiveIdx = 0;
+  renderQuickJumpList();
+  qjInput.focus();
 }
 
 // ---------- Modal Controls ----------
@@ -745,6 +972,7 @@ async function setSettingsOpen(open: boolean) {
   }
 
   modalStatus.textContent = '';
+  backupStatus.textContent = '';
   nukeCheckbox.checked = false;
   nukeBtn.disabled = true;
 
@@ -790,8 +1018,96 @@ menuBtn.addEventListener('click', () => {
 desktopMediaQuery.addEventListener('change', syncSidebar);
 sidebarBackdrop.addEventListener('click', () => setMobileSidebarOpen(false));
 newSectionBtn.addEventListener('click', () => setNewSectionOpen(true));
+quickJumpBtn.addEventListener('click', () => setQuickJumpOpen(true));
 openBtn.addEventListener('click', () => void handleOpenFolder());
 settingsBtn.addEventListener('click', () => void setSettingsOpen(true));
+
+// Quick-Jump events
+qjBackdrop.addEventListener('click', (ev) => {
+  if (ev.target === qjBackdrop) setQuickJumpOpen(false);
+});
+qjInput.addEventListener('input', () => {
+  qjActiveIdx = 0;
+  renderQuickJumpList();
+});
+qjInput.addEventListener('keydown', (ev) => {
+  if (ev.key === 'ArrowDown') {
+    ev.preventDefault();
+    if (qjMatches.length > 0) {
+      qjActiveIdx = (qjActiveIdx + 1) % qjMatches.length;
+      renderQuickJumpList();
+    }
+  } else if (ev.key === 'ArrowUp') {
+    ev.preventDefault();
+    if (qjMatches.length > 0) {
+      qjActiveIdx = (qjActiveIdx - 1 + qjMatches.length) % qjMatches.length;
+      renderQuickJumpList();
+    }
+  } else if (ev.key === 'Enter') {
+    ev.preventDefault();
+    const chosen = qjMatches[qjActiveIdx];
+    if (chosen) {
+      setQuickJumpOpen(false);
+      chosen.action();
+    }
+  }
+});
+
+// Drag & Drop folders/files
+let dragDepth = 0;
+const hasFiles = (ev: DragEvent): boolean =>
+  Array.from(ev.dataTransfer?.types ?? []).includes('Files');
+
+window.addEventListener('dragenter', (ev) => {
+  if (!hasFiles(ev)) return;
+  ev.preventDefault();
+  dragDepth++;
+  const section = getActiveSection();
+  dropTitle.textContent = section ? `Drop to add to "${section.name}"` : 'Create a section first';
+  dropSub.textContent = section ? getSectionHandler(section.type).label : '';
+  dropOverlay.classList.remove('hidden');
+  dropOverlay.classList.add('flex');
+});
+
+window.addEventListener('dragover', (ev) => {
+  if (!hasFiles(ev)) return;
+  ev.preventDefault();
+});
+
+window.addEventListener('dragleave', () => {
+  if (dragDepth === 0) return;
+  dragDepth--;
+  if (dragDepth === 0) {
+    dropOverlay.classList.add('hidden');
+    dropOverlay.classList.remove('flex');
+  }
+});
+
+window.addEventListener('drop', (ev) => {
+  if (!hasFiles(ev)) return;
+  ev.preventDefault();
+  dragDepth = 0;
+  dropOverlay.classList.add('hidden');
+  dropOverlay.classList.remove('flex');
+
+  const section = getActiveSection();
+  const transfer = ev.dataTransfer;
+  if (!section || !transfer) return;
+
+  void scanDroppedItems(transfer).then(async ({ handles, library }) => {
+    if (!library) return;
+    for (const h of handles) {
+      await addSavedDirectoryHandle(section.id, h);
+    }
+    unmarkCollectionsRemoved(
+      section.id,
+      library.collections.map((c) => c.id),
+    );
+    const merged = mergeLibraries(libraries.get(section.id) ?? null, library);
+    libraries.set(section.id, merged);
+    if (activeSectionId === section.id) renderView();
+  });
+});
 
 // New Section modal
 newCloseBtn.addEventListener('click', () => setNewSectionOpen(false));
@@ -832,7 +1148,7 @@ delConfirmBtn.addEventListener('click', async () => {
   if (!target) return;
   closeDeleteModal();
 
-  await clearSectionData(target.id, getCollectionIdsForSection(target.id));
+  await clearSectionData(target.id, getItemKeysForSection(target.id));
   libraries.delete(target.id);
   userSections = userSections.filter((s) => s.id !== target.id);
   saveUserSections(userSections);
@@ -871,9 +1187,50 @@ titlesForm.addEventListener('submit', (ev) => {
   renderSidebar();
   syncHeader();
 
-  if (displayTitleChanged) {
-    renderView();
+  if (displayTitleChanged) renderView();
+});
+
+exportBtn.addEventListener('click', async () => {
+  try {
+    const data = await exportBackupData();
+    const json = JSON.stringify(data, null, 2);
+    const blob = new Blob([json], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const dateStamp = new Date().toISOString().slice(0, 10);
+
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `arrhythmia-backup-${dateStamp}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    backupStatus.textContent = 'Backup exported.';
+  } catch {
+    backupStatus.textContent = 'Failed to export backup.';
   }
+});
+
+importBtn.addEventListener('click', () => {
+  const input = document.createElement('input');
+  input.type = 'file';
+  input.accept = '.json,application/json';
+  input.addEventListener('change', async () => {
+    const file = input.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const summary = await importBackupData(text);
+      userSections = getUserSections();
+      if (!activeSectionId || !userSections.some((s) => s.id === activeSectionId)) {
+        activeSectionId = userSections[0]?.id ?? null;
+      }
+      renderSidebar();
+      renderView();
+      backupStatus.textContent = `Imported ${summary.sectionsCount} sections, ${summary.tagsCount} tagged items, ${summary.progressCount} progress entries.`;
+    } catch {
+      backupStatus.textContent = 'Invalid backup JSON file.';
+    }
+  });
+  input.click();
 });
 
 nukeCheckbox.addEventListener('change', () => {
@@ -894,7 +1251,7 @@ modalReopenBtn.addEventListener('click', async () => {
 modalClearSectionBtn.addEventListener('click', async () => {
   const section = getActiveSection();
   if (!section) return;
-  await clearSectionData(section.id, getCollectionIdsForSection(section.id));
+  await clearSectionData(section.id, getItemKeysForSection(section.id));
   libraries.set(section.id, null);
   if (activeSectionId === section.id) {
     renderView();
@@ -916,8 +1273,15 @@ nukeBtn.addEventListener('click', async () => {
 });
 
 window.addEventListener('keydown', (ev) => {
+  if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'k') {
+    ev.preventDefault();
+    setQuickJumpOpen(!quickJumpOpen);
+    return;
+  }
+
   if (ev.key !== 'Escape') return;
-  if (newSectionOpen) setNewSectionOpen(false);
+  if (quickJumpOpen) setQuickJumpOpen(false);
+  else if (newSectionOpen) setNewSectionOpen(false);
   else if (pendingDeleteSection) closeDeleteModal();
   else if (settingsOpen) void setSettingsOpen(false);
   else if (mobileSidebarOpen) setMobileSidebarOpen(false);

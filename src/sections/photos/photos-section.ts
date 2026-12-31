@@ -1,12 +1,20 @@
 import { parse as parseExif } from 'exifr';
 import {
+  compareNatural,
   createThumbnailUrl,
   createVideoThumbnailUrl,
   formatFileSize,
   ObjectUrlCache,
 } from '../../core/image-utils';
-import { getCollectionTags, setCollectionTags } from '../../core/storage';
 import {
+  getCollectionDisplayName,
+  getCollectionTags,
+  getCustomCollectionName,
+  setCollectionDisplayName,
+  setCollectionTags,
+} from '../../core/storage';
+import {
+  createDisplayNameEditor,
   createTagsEditor,
   matchesSelectedTags,
   renderTagBadges,
@@ -17,11 +25,12 @@ import type {
   LoadedLibrary,
   MediaCollection,
   MediaItem,
-  MediaKind,
   SectionCallbacks,
 } from '../../core/types';
+import { createZoomPan } from '../../core/zoom-pan';
 
-type MediaFilter = 'all' | MediaKind;
+type MediaFilter = 'all' | 'image' | 'video';
+type SortMode = 'name-asc' | 'name-desc' | 'items';
 
 interface BasicExif {
   DateTimeOriginal?: Date;
@@ -37,6 +46,16 @@ const BTN_GHOST =
   'cursor-pointer rounded-[7px] border border-border bg-transparent px-3 py-1.5 text-[0.85rem] font-medium text-text hover:border-accent';
 const BTN_PRIMARY =
   'cursor-pointer rounded-[7px] border border-transparent bg-accent px-3.5 py-1.5 text-[0.85rem] font-medium text-[#0b0b0e] hover:brightness-110';
+
+function filterPhotoVideoCollections(collections: MediaCollection[]): MediaCollection[] {
+  return collections
+    .map((col) => {
+      const media = col.items.filter((item) => item.kind === 'image' || item.kind === 'video');
+      if (media.length === 0) return null;
+      return media.length === col.items.length ? col : { ...col, items: media };
+    })
+    .filter((col): col is MediaCollection => col !== null);
+}
 
 function el<K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -59,7 +78,7 @@ function formatCollectionCounts(items: MediaItem[]): string {
   let videos = 0;
   for (const item of items) {
     if (item.kind === 'image') photos++;
-    else videos++;
+    else if (item.kind === 'video') videos++;
   }
   const parts: string[] = [];
   if (photos > 0) parts.push(`${photos} ${photos === 1 ? 'photo' : 'photos'}`);
@@ -112,7 +131,10 @@ function mountPhotosSection(
   const thumbUrls = new Map<string, string>();
   const imageCache = new ObjectUrlCache(8);
   const selectedTags = new Set<string>();
-  let activeCollections = [...library.collections];
+  if (callbacks.initialTag) selectedTags.add(callbacks.initialTag);
+
+  let sortMode: SortMode = 'name-asc';
+  let activeCollections = filterPhotoVideoCollections(library.collections);
   let activeCleanup: (() => void) | null = null;
   let disposed = false;
 
@@ -152,15 +174,45 @@ function mountPhotosSection(
     };
     syncTitle();
 
+    const rightTools = el('div', 'flex flex-wrap items-center gap-2');
+
+    const sortSelect = el(
+      'select',
+      'cursor-pointer rounded-lg border border-border bg-surface px-2.5 py-1.5 text-[0.85rem] text-text outline-none focus:border-accent',
+    );
+    sortSelect.setAttribute('aria-label', 'Sort folders');
+    for (const opt of [
+      { value: 'name-asc', label: 'Name (A–Z)' },
+      { value: 'name-desc', label: 'Name (Z–A)' },
+      { value: 'items', label: 'Most Items' },
+    ] satisfies { value: SortMode; label: string }[]) {
+      const o = el('option', '', opt.label);
+      o.value = opt.value;
+      sortSelect.append(o);
+    }
+    sortSelect.value = sortMode;
+
     const search = el(
       'input',
-      'min-w-[220px] rounded-lg border border-border bg-surface px-3 py-1.5 text-[0.9rem] text-text outline-none focus:border-accent',
+      'min-w-[200px] rounded-lg border border-border bg-surface px-3 py-1.5 text-[0.9rem] text-text outline-none focus:border-accent',
     );
     search.type = 'search';
     search.placeholder = 'Filter folders...';
     search.setAttribute('aria-label', 'Filter folders');
 
-    toolbar.append(title, search);
+    rightTools.append(sortSelect, search);
+    toolbar.append(title, rightTools);
+
+    if (activeCollections.length === 0) {
+      const empty = el(
+        'p',
+        'mt-16 text-center text-sm text-muted',
+        'No photos or videos found in the loaded folders.',
+      );
+      wrapper.append(toolbar, empty);
+      container.append(wrapper);
+      return;
+    }
 
     const tagFilterBar = el('div', 'mb-4 hidden flex-wrap items-center gap-1.5');
     const noMatchMsg = el(
@@ -172,16 +224,48 @@ function mountPhotosSection(
     wrapper.append(toolbar, tagFilterBar, grid, noMatchMsg);
     container.append(wrapper);
 
-    const cards = new Map<
-      HTMLElement,
-      { col: MediaCollection; coverWrap: HTMLElement; tags: string[] }
-    >();
+    interface CardEntry {
+      node: HTMLElement;
+      col: MediaCollection;
+      displayName: string;
+      coverWrap: HTMLElement;
+      badgeRow: HTMLElement;
+      tags: string[];
+    }
+
+    const cards = new Map<HTMLElement, CardEntry>();
+
+    const sortCardsInDom = () => {
+      const sorted = [...cards.values()].sort((a, b) => {
+        if (sortMode === 'name-desc') return compareNatural(b.displayName, a.displayName);
+        if (sortMode === 'items') return b.col.items.length - a.col.items.length;
+        return compareNatural(a.displayName, b.displayName);
+      });
+      for (const entry of sorted) grid.append(entry.node);
+    };
+
+    const renderAllCardTagBadges = () => {
+      for (const entry of cards.values()) {
+        renderTagBadges(entry.badgeRow, entry.tags, {
+          selectedTags,
+          onTagClick: (tag) => {
+            if (selectedTags.has(tag)) selectedTags.delete(tag);
+            else selectedTags.add(tag);
+            syncTagFilters();
+            applyFilters();
+          },
+        });
+      }
+    };
 
     const applyFilters = () => {
       const q = search.value.trim().toLowerCase();
       let visibleCount = 0;
       for (const [node, entry] of cards.entries()) {
-        const matchesName = q.length === 0 || entry.col.name.toLowerCase().includes(q);
+        const matchesName =
+          q.length === 0 ||
+          entry.displayName.toLowerCase().includes(q) ||
+          entry.col.name.toLowerCase().includes(q);
         const matchesTags = matchesSelectedTags(entry.tags, selectedTags);
         const show = matchesName && matchesTags;
         node.classList.toggle('hidden', !show);
@@ -198,9 +282,11 @@ function mountPhotosSection(
         selectedTags,
         () => {
           syncTagFilters();
+          renderAllCardTagBadges();
           applyFilters();
         },
       );
+      renderAllCardTagBadges();
     };
 
     const observer = new IntersectionObserver(
@@ -213,7 +299,6 @@ function mountPhotosSection(
           const match = cards.get(cardNode);
           if (!match) continue;
 
-          // Prefer an image for fast cover thumbnails; fall back to first video
           const coverItem = match.col.items.find((i) => i.kind === 'image') ?? match.col.items[0];
           if (!coverItem) continue;
 
@@ -226,7 +311,7 @@ function mountPhotosSection(
             }
             const img = el('img', 'h-full w-full object-cover');
             img.src = url;
-            img.alt = match.col.name;
+            img.alt = match.displayName;
             img.loading = 'lazy';
             match.coverWrap.replaceChildren(img);
           });
@@ -236,6 +321,7 @@ function mountPhotosSection(
     );
 
     for (const col of activeCollections) {
+      const displayName = getCollectionDisplayName(col.id, col.name);
       const card = el(
         'div',
         'group/card relative flex flex-col overflow-hidden rounded-[10px] border border-border bg-surface transition-[transform,border-color] duration-150 ease-out hover:-translate-y-0.5 hover:border-accent',
@@ -253,19 +339,17 @@ function mountPhotosSection(
       );
       coverWrap.append(el('div', 'text-xs text-muted', 'Loading...'));
 
-      const meta = el('div', 'flex w-full flex-col gap-0.5 px-3 py-2.5');
-      const name = el('div', 'truncate text-[0.88rem] font-semibold', col.name);
-      name.title = col.name;
+      const meta = el('div', 'flex w-full flex-col gap-0.5 px-3 pt-2.5 pb-1.5');
+      const name = el('div', 'truncate text-[0.88rem] font-semibold', displayName);
+      name.title = displayName;
       const counts = el('div', 'text-xs text-muted', formatCollectionCounts(col.items));
-
-      const tags = getCollectionTags(col.id);
-      const badgeRow = el('div', 'mt-1 flex flex-wrap gap-1');
-      renderTagBadges(badgeRow, tags);
-
-      meta.append(name, counts, badgeRow);
+      meta.append(name, counts);
 
       openCardBtn.append(coverWrap, meta);
       openCardBtn.addEventListener('click', () => renderAlbum(col));
+
+      const tags = getCollectionTags(col.id);
+      const badgeRow = el('div', 'flex flex-wrap gap-1 px-3 pb-2.5');
 
       const removeBtn = el(
         'button',
@@ -273,8 +357,8 @@ function mountPhotosSection(
         '×',
       );
       removeBtn.type = 'button';
-      removeBtn.title = `Remove "${col.name}"`;
-      removeBtn.setAttribute('aria-label', `Remove ${col.name} from gallery`);
+      removeBtn.title = `Remove "${displayName}"`;
+      removeBtn.setAttribute('aria-label', `Remove ${displayName} from gallery`);
       removeBtn.addEventListener('click', (ev) => {
         ev.stopPropagation();
         observer.unobserve(card);
@@ -295,21 +379,28 @@ function mountPhotosSection(
         callbacks.onRemoveCollection(col.id);
       });
 
-      card.append(openCardBtn, removeBtn);
+      card.append(openCardBtn, badgeRow, removeBtn);
       grid.append(card);
-      cards.set(card, { col, coverWrap, tags });
+      cards.set(card, { node: card, col, displayName, coverWrap, badgeRow, tags });
       observer.observe(card);
     }
 
+    sortCardsInDom();
     syncTagFilters();
     applyFilters();
 
     const onSearch = () => applyFilters();
+    const onSort = () => {
+      sortMode = sortSelect.value as SortMode;
+      sortCardsInDom();
+    };
     search.addEventListener('input', onSearch);
+    sortSelect.addEventListener('change', onSort);
 
     activeCleanup = () => {
       observer.disconnect();
       search.removeEventListener('input', onSearch);
+      sortSelect.removeEventListener('change', onSort);
     };
   };
 
@@ -329,7 +420,11 @@ function mountPhotosSection(
     backBtn.type = 'button';
     backBtn.addEventListener('click', renderFolders);
 
-    const heading = el('h2', 'm-0 flex-1 truncate text-[1.05rem] font-semibold', col.name);
+    const heading = el(
+      'h2',
+      'm-0 flex-1 truncate text-[1.05rem] font-semibold',
+      getCollectionDisplayName(col.id, col.name),
+    );
 
     const filterBar = el('div', 'flex gap-1 rounded-lg border border-border bg-surface p-1');
     const filterButtons: { value: MediaFilter; btn: HTMLButtonElement }[] = [];
@@ -345,7 +440,7 @@ function mountPhotosSection(
       'No items match this filter.',
     );
 
-    // Album settings modal (tags)
+    // Album settings modal (display name + tags)
     const modalBackdrop = el(
       'div',
       'fixed inset-0 z-30 hidden items-center justify-center bg-black/65 p-4 backdrop-blur-xs',
@@ -373,12 +468,23 @@ function mountPhotosSection(
     modalCloseBtn.setAttribute('aria-label', 'Close settings');
     modalHeader.append(modalTitle, modalCloseBtn);
 
-    const modalBody = el('div', 'flex flex-col gap-4 p-4');
+    const modalBody = el('div', 'flex flex-col gap-5 p-4');
+
+    const nameEditor = createDisplayNameEditor(
+      col.name,
+      () => getCustomCollectionName(col.id),
+      (custom) => {
+        setCollectionDisplayName(col.id, custom);
+        heading.textContent = custom || col.name;
+      },
+    );
+
     const tagsEditor = createTagsEditor(
       () => getCollectionTags(col.id),
       (tags) => setCollectionTags(col.id, tags),
     );
-    modalBody.append(tagsEditor.row);
+
+    modalBody.append(nameEditor.row, tagsEditor.row);
 
     const modalFooter = el('div', 'flex justify-end border-t border-border px-4 py-3');
     const modalDoneBtn = el('button', BTN_PRIMARY, 'Done');
@@ -393,6 +499,7 @@ function mountPhotosSection(
       modalBackdrop.classList.toggle('hidden', !open);
       modalBackdrop.classList.toggle('flex', open);
       if (open) {
+        nameEditor.sync();
         tagsEditor.sync();
         modalCloseBtn.focus();
       } else {
@@ -403,6 +510,7 @@ function mountPhotosSection(
     albumSettingsBtn.addEventListener('click', () => setModalOpen(true));
     modalCloseBtn.addEventListener('click', () => setModalOpen(false));
     modalDoneBtn.addEventListener('click', () => {
+      nameEditor.commit();
       tagsEditor.commit();
       setModalOpen(false);
     });
@@ -578,6 +686,8 @@ function mountPhotosSection(
 
     const stage = el('div', 'relative flex flex-1 items-center justify-center overflow-hidden p-2');
 
+    const zoomPan = createZoomPan(stage, () => !activeVideoEl);
+
     const prevBtn = el(
       'button',
       'absolute top-1/2 left-3 z-10 flex h-10 w-10 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border border-border bg-bg/80 text-lg text-text backdrop-blur-xs hover:border-accent disabled:cursor-default disabled:opacity-30',
@@ -604,7 +714,8 @@ function mountPhotosSection(
     const infoHeader = el('div', 'flex items-center justify-between pb-1');
     infoHeader.append(el('h3', 'm-0 text-sm font-semibold', 'Details'));
     const infoList = el('div', 'flex flex-col');
-    infoPanel.append(infoHeader, infoList);
+    const shortcutsHint = el('p', 'mt-auto pt-3 text-[0.7rem] leading-relaxed text-muted');
+    infoPanel.append(infoHeader, infoList, shortcutsHint);
 
     body.append(stage, infoPanel);
     viewer.append(bar, body);
@@ -625,6 +736,11 @@ function mountPhotosSection(
         addInfoRow(infoList, item.kind === 'image' ? 'Dimensions' : 'Details', lastDimensions);
       }
       addInfoRow(infoList, 'Modified', new Date(file.lastModified).toLocaleString());
+
+      shortcutsHint.textContent =
+        item.kind === 'video'
+          ? 'Video shortcuts: Space play/pause · M mute · J/L or Shift+←/→ seek ±5s · ←/→ switch item · F fullscreen'
+          : 'Image shortcuts: Double-click or Ctrl+scroll to zoom · 0 reset zoom · ←/→ switch item · F fullscreen';
 
       if (item.kind === 'image') {
         try {
@@ -669,6 +785,8 @@ function mountPhotosSection(
     const renderCurrent = async () => {
       const token = ++renderToken;
       releaseActiveVideo();
+      zoomPan.reset();
+      zoomPan.setTarget(null);
       lastLoadedFile = null;
       lastDimensions = '';
 
@@ -689,6 +807,7 @@ function mountPhotosSection(
         const url = imageCache.set(key, file);
         const img = el('img', 'max-h-full max-w-full object-contain select-none');
         img.alt = item.name;
+        img.draggable = false;
         img.addEventListener('load', () => {
           if (token !== renderToken) return;
           lastDimensions = `${img.naturalWidth} × ${img.naturalHeight}`;
@@ -696,6 +815,7 @@ function mountPhotosSection(
         });
         img.src = url;
         mediaSlot.replaceChildren(img);
+        zoomPan.setTarget(img);
         preloadAdjacentImages(currentIndex);
       } else {
         const url = URL.createObjectURL(file);
@@ -733,6 +853,13 @@ function mountPhotosSection(
       }
     };
 
+    const seekVideo = (deltaSeconds: number) => {
+      const video = activeVideoEl;
+      if (!video) return;
+      const duration = Number.isFinite(video.duration) ? video.duration : Infinity;
+      video.currentTime = Math.min(duration, Math.max(0, video.currentTime + deltaSeconds));
+    };
+
     const toggleInfo = () => {
       infoOpen = !infoOpen;
       infoPanel.classList.toggle('hidden', !infoOpen);
@@ -749,10 +876,38 @@ function mountPhotosSection(
     };
 
     const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.ctrlKey || ev.metaKey) return;
+
       if (ev.key === 'Escape') {
         if (infoOpen) toggleInfo();
         else renderAlbum(col);
-      } else if (ev.key === 'ArrowLeft') {
+        return;
+      }
+
+      if (activeVideoEl) {
+        if (ev.key === ' ') {
+          ev.preventDefault();
+          if (activeVideoEl.paused) void activeVideoEl.play();
+          else activeVideoEl.pause();
+          return;
+        }
+        if (ev.key.toLowerCase() === 'm') {
+          activeVideoEl.muted = !activeVideoEl.muted;
+          return;
+        }
+        if (ev.key.toLowerCase() === 'j' || (ev.shiftKey && ev.key === 'ArrowLeft')) {
+          ev.preventDefault();
+          seekVideo(-5);
+          return;
+        }
+        if (ev.key.toLowerCase() === 'l' || (ev.shiftKey && ev.key === 'ArrowRight')) {
+          ev.preventDefault();
+          seekVideo(5);
+          return;
+        }
+      }
+
+      if (ev.key === 'ArrowLeft') {
         goPrev();
       } else if (ev.key === 'ArrowRight') {
         goNext();
@@ -770,6 +925,7 @@ function mountPhotosSection(
 
     activeCleanup = () => {
       renderToken++;
+      zoomPan.destroy();
       releaseActiveVideo();
       window.removeEventListener('keydown', onKeyDown);
       if (document.fullscreenElement === viewer) {
@@ -780,7 +936,16 @@ function mountPhotosSection(
     await renderCurrent();
   };
 
-  renderFolders();
+  if (callbacks.initialCollectionId) {
+    const target = activeCollections.find((c) => c.id === callbacks.initialCollectionId);
+    if (target) {
+      renderAlbum(target);
+    } else {
+      renderFolders();
+    }
+  } else {
+    renderFolders();
+  }
 
   return () => {
     disposed = true;

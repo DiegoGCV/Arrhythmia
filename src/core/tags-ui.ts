@@ -1,8 +1,9 @@
 import { compareNatural } from './image-utils';
 import { parseTagsInput } from './storage';
 
-const TAG_BADGE_CLASS =
-  'inline-block rounded-full border border-border bg-bg px-2 py-0.5 text-[0.65rem] leading-tight text-muted';
+const TAG_BADGE_BASE =
+  'inline-block rounded-full border px-2 py-0.5 text-[0.65rem] leading-tight transition-colors';
+const TAG_BADGE_STATIC = `${TAG_BADGE_BASE} border-border bg-bg text-muted`;
 
 function makeTagEl<K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -16,21 +17,53 @@ function makeTagEl<K extends keyof HTMLElementTagNameMap>(
 }
 
 /**
- * Renders small tag pill badges for a gallery card.
+ * Renders small clickable tag pill badges for a gallery card.
+ * Must be placed outside any card <button> so buttons are never nested.
  */
-export function renderTagBadges(container: HTMLElement, tags: string[], maxVisible = 3): void {
+export function renderTagBadges(
+  container: HTMLElement,
+  tags: string[],
+  options?: {
+    maxVisible?: number;
+    selectedTags?: Set<string>;
+    onTagClick?: (tag: string) => void;
+  },
+): void {
+  const maxVisible = options?.maxVisible ?? 3;
+  const selectedTags = options?.selectedTags;
+  const onTagClick = options?.onTagClick;
+
   container.replaceChildren();
   container.classList.toggle('hidden', tags.length === 0);
   if (tags.length === 0) return;
 
   const visible = tags.slice(0, maxVisible);
   for (const tag of visible) {
-    container.append(makeTagEl('span', TAG_BADGE_CLASS, tag));
+    if (onTagClick) {
+      const isActive = selectedTags?.has(tag) ?? false;
+      const chip = makeTagEl(
+        'button',
+        isActive
+          ? `${TAG_BADGE_BASE} cursor-pointer border-accent bg-accent font-medium text-[#0b0b0e]`
+          : `${TAG_BADGE_BASE} cursor-pointer border-border bg-bg text-muted hover:border-accent hover:text-text`,
+        tag,
+      );
+      chip.type = 'button';
+      chip.setAttribute('aria-pressed', String(isActive));
+      chip.title = isActive ? `Remove "${tag}" filter` : `Filter by "${tag}"`;
+      chip.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        onTagClick(tag);
+      });
+      container.append(chip);
+    } else {
+      container.append(makeTagEl('span', TAG_BADGE_STATIC, tag));
+    }
   }
 
   const extra = tags.length - visible.length;
   if (extra > 0) {
-    container.append(makeTagEl('span', TAG_BADGE_CLASS, `+${extra}`));
+    container.append(makeTagEl('span', TAG_BADGE_STATIC, `+${extra}`));
   }
 }
 
@@ -74,7 +107,7 @@ export function createTagsEditor(
   const renderPreview = (tags: string[]) => {
     preview.replaceChildren();
     for (const tag of tags) {
-      preview.append(makeTagEl('span', TAG_BADGE_CLASS, tag));
+      preview.append(makeTagEl('span', TAG_BADGE_STATIC, tag));
     }
   };
 
@@ -113,6 +146,73 @@ export function createTagsEditor(
 }
 
 /**
+ * Reusable per-gallery custom display name editor for Settings modals.
+ */
+export function createDisplayNameEditor(
+  originalName: string,
+  getCustomName: () => string,
+  onSave: (name: string) => void,
+): { row: HTMLElement; sync: () => void; commit: () => void } {
+  const row = makeTagEl('div', 'flex flex-col gap-2');
+
+  const labelWrap = makeTagEl('div', 'flex flex-col gap-0.5');
+  labelWrap.append(
+    makeTagEl('div', 'text-sm font-medium text-text', 'Display Name'),
+    makeTagEl('div', 'text-xs text-muted', `Leave blank to use "${originalName}".`),
+  );
+
+  const inputRow = makeTagEl('div', 'flex gap-2');
+  const input = makeTagEl(
+    'input',
+    'min-w-0 flex-1 rounded-lg border border-border bg-bg px-3 py-1.5 text-sm text-text outline-none focus:border-accent',
+  );
+  input.type = 'text';
+  input.placeholder = originalName;
+  input.maxLength = 96;
+  input.setAttribute('aria-label', 'Gallery display name');
+
+  const saveBtn = makeTagEl(
+    'button',
+    'shrink-0 cursor-pointer rounded-[7px] border border-border bg-transparent px-3 py-1.5 text-xs font-medium text-text hover:border-accent',
+    'Save',
+  );
+  saveBtn.type = 'button';
+
+  const status = makeTagEl('div', 'min-h-3.5 text-[0.7rem] text-muted');
+  status.setAttribute('role', 'status');
+
+  const commit = () => {
+    const trimmed = input.value.trim();
+    onSave(trimmed);
+    input.value = trimmed;
+    status.textContent = trimmed ? 'Display name saved.' : 'Reverted to folder name.';
+  };
+
+  const sync = () => {
+    input.value = getCustomName();
+    status.textContent = '';
+  };
+
+  input.addEventListener('input', () => {
+    status.textContent = '';
+  });
+
+  input.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter') {
+      ev.preventDefault();
+      commit();
+    }
+  });
+
+  saveBtn.addEventListener('click', commit);
+
+  inputRow.append(input, saveBtn);
+  sync();
+  row.append(labelWrap, inputRow, status);
+  return { row, sync, commit };
+}
+
+/**
  * Renders clickable filter chips for all unique tags across the active section.
  * Multiple selected tags use AND matching.
  */
@@ -127,7 +227,6 @@ export function renderTagFilterBar(
     for (const tag of list) unique.add(tag);
   }
 
-  // Drop any selected tags that no longer exist
   for (const active of [...selectedTags]) {
     if (!unique.has(active)) selectedTags.delete(active);
   }

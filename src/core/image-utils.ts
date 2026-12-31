@@ -2,6 +2,7 @@ import type { MediaKind } from './types';
 
 const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.avif', '.gif', '.bmp']);
 const VIDEO_EXTENSIONS = new Set(['.mp4', '.webm', '.mov', '.m4v', '.ogg', '.ogv', '.mkv']);
+const PDF_EXTENSIONS = new Set(['.pdf']);
 
 const naturalCollator = new Intl.Collator(undefined, {
   numeric: true,
@@ -21,10 +22,15 @@ export function isVideoFile(filename: string): boolean {
   return VIDEO_EXTENSIONS.has(getExtension(filename));
 }
 
+export function isPdfFile(filename: string): boolean {
+  return PDF_EXTENSIONS.has(getExtension(filename));
+}
+
 export function getMediaKind(filename: string): MediaKind | null {
   const ext = getExtension(filename);
   if (IMAGE_EXTENSIONS.has(ext)) return 'image';
   if (VIDEO_EXTENSIONS.has(ext)) return 'video';
+  if (PDF_EXTENSIONS.has(ext)) return 'pdf';
   return null;
 }
 
@@ -56,7 +62,6 @@ export class ObjectUrlCache {
   get(key: string): string | undefined {
     const existing = this.cache.get(key);
     if (!existing) return undefined;
-    // Refresh recency
     this.cache.delete(key);
     this.cache.set(key, existing);
     return existing;

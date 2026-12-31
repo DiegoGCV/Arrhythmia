@@ -14,6 +14,15 @@ interface DirectoryPickerWindow extends Window {
   showDirectoryPicker?: (options?: { id?: string; mode?: 'read' }) => Promise<DirectoryHandleLike>;
 }
 
+interface DataTransferItemWithHandle extends DataTransferItem {
+  getAsFileSystemHandle?: () => Promise<FileSystemHandle | null>;
+}
+
+export interface DroppedLoadResult {
+  handles: DirectoryHandleLike[];
+  library: LoadedLibrary | null;
+}
+
 export function supportsDirectoryPicker(): boolean {
   return typeof (window as DirectoryPickerWindow).showDirectoryPicker === 'function';
 }
@@ -98,6 +107,98 @@ export async function scanDirectoryHandle(root: FileSystemDirectoryHandle): Prom
 
   collections.sort((a, b) => compareNatural(a.name, b.name));
   return { rootName: root.name, collections };
+}
+
+/**
+ * Loads folders or loose media files dropped onto the app window.
+ * Captures getAsFileSystemHandle() promises synchronously before awaiting.
+ */
+export async function scanDroppedItems(dataTransfer: DataTransfer): Promise<DroppedLoadResult> {
+  const items = Array.from(dataTransfer.items);
+  const handlePromises: Promise<FileSystemHandle | null>[] = [];
+  let supportsHandles = false;
+
+  for (const item of items) {
+    if (item.kind !== 'file') continue;
+    const withHandle = item as DataTransferItemWithHandle;
+    if (typeof withHandle.getAsFileSystemHandle === 'function') {
+      supportsHandles = true;
+      handlePromises.push(withHandle.getAsFileSystemHandle());
+    }
+  }
+
+  if (supportsHandles) {
+    const resolved = await Promise.all(handlePromises);
+    const savedHandles: DirectoryHandleLike[] = [];
+    const collections: MediaCollection[] = [];
+    const looseFiles: MediaItem[] = [];
+    let firstRootName = 'Dropped';
+
+    for (const handle of resolved) {
+      if (!handle) continue;
+      if (handle.kind === 'directory') {
+        const dirHandle = handle as DirectoryHandleLike;
+        savedHandles.push(dirHandle);
+        const scanned = await scanDirectoryHandle(dirHandle);
+        if (firstRootName === 'Dropped' && scanned.rootName) {
+          firstRootName = scanned.rootName;
+        }
+        collections.push(...scanned.collections);
+      } else if (handle.kind === 'file') {
+        const fileHandle = handle as FileSystemFileHandle;
+        const kind = getMediaKind(fileHandle.name);
+        if (!kind) continue;
+        looseFiles.push({
+          path: fileHandle.name,
+          name: fileHandle.name,
+          kind,
+          getFile: () => fileHandle.getFile(),
+        });
+      }
+    }
+
+    if (looseFiles.length > 0) {
+      looseFiles.sort((a, b) => compareNatural(a.path, b.path));
+      collections.push({
+        id: `Dropped::${firstRootName}`,
+        name: firstRootName === 'Dropped' ? 'Dropped Files' : firstRootName,
+        items: looseFiles,
+      });
+    }
+
+    collections.sort((a, b) => compareNatural(a.name, b.name));
+    return {
+      handles: savedHandles,
+      library:
+        collections.length > 0
+          ? { rootName: savedHandles.length === 1 ? firstRootName : 'Library', collections }
+          : null,
+    };
+  }
+
+  // Fallback for browsers without getAsFileSystemHandle
+  const files = Array.from(dataTransfer.files);
+  const mediaItems: MediaItem[] = [];
+  for (const file of files) {
+    const kind = getMediaKind(file.name);
+    if (!kind) continue;
+    mediaItems.push({
+      path: file.name,
+      name: file.name,
+      kind,
+      getFile: async () => file,
+    });
+  }
+
+  if (mediaItems.length === 0) return { handles: [], library: null };
+  mediaItems.sort((a, b) => compareNatural(a.path, b.path));
+  return {
+    handles: [],
+    library: {
+      rootName: 'Dropped Files',
+      collections: [{ id: 'Dropped::__root__', name: 'Dropped Files', items: mediaItems }],
+    },
+  };
 }
 
 /**
